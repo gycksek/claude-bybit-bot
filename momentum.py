@@ -63,7 +63,8 @@ CFG = dict(
     loss_cooldown_sec=int(envf("LOSS_COOLDOWN_MIN", 5) * 60),   # 손절 후 같은 종목 재진입 금지 시간
     max_spread=envf("MAX_SPREAD_PCT", 0.1) / 100,
     min_mcap_krw=envf("MIN_MARKET_CAP_KRW", 0),           # 시가총액 하한 (원). 0 = 제한 없음
-    usdkrw=envf("USDKRW", 1430),                          # 원/달러 환율 (시가총액 기준 환산용)         # 1호가 간격이 이보다 넓으면 진입 안 함 (얇은 호가 = 미끄러짐)
+    usdkrw=envf("USDKRW", 1430),                          # 원/달러 환율 (시가총액 기준 환산용)
+    always={x.strip().upper() + "USDT" for x in os.getenv("ALWAYS_SYMBOLS", "").split(",") if x.strip()},         # 1호가 간격이 이보다 넓으면 진입 안 함 (얇은 호가 = 미끄러짐)
     max_daily_loss=envf("MAX_DAILY_LOSS_USDT", 50),
     top_n=int(envf("TOP_N", 0)),                          # 0 = 전 종목
     min_turnover=envf("MIN_TURNOVER_USDT", 0),
@@ -208,12 +209,20 @@ class Bot:
                 log.warning("시가총액 데이터 없음 - 데이터를 받을 때까지 신규 진입 없음")
                 rows = []
             else:
-                rows = [t for t in rows if self.market_cap_usd(t["symbol"]) >= min_usd]
+                rows = [t for t in rows if self.market_cap_usd(t["symbol"]) >= min_usd or t["symbol"] in CFG["always"]]
+                always_hit = [t["symbol"] for t in rows if t["symbol"] in CFG["always"]]
+                if CFG["always"]:
+                    log.info("항상 포함 종목 %d개 중 바이비트에 있는 것 %d개: %s", len(CFG["always"]), len(always_hit), ", ".join(always_hit))
                 big = {k for k, v in self.mcap.items() if v >= min_usd}
                 matched = {re.sub(r"\d+$", "", re.sub(r"^\d+", "", t["symbol"][:-4])) for t in rows} | {t["symbol"][:-4] for t in rows}
                 missing = sorted(big - matched, key=lambda k: -self.mcap[k])
                 log.info("시총 기준 충족 %d개 코인 중 바이비트 USDT 무기한 매칭 %d개. 미매칭(스테이블·래핑·미상장 포함): %s%s",
-                         len(big), len(rows), ", ".join(missing[:30]), " ..." if len(missing) > 30 else "")
+                         len(big), len(rows) - len(always_hit), ", ".join(missing[:30]), " ..." if len(missing) > 30 else "")
+                nocap = sorted([t for t in tick if t["symbol"].endswith("USDT") and "-" not in t["symbol"]
+                                and self.market_cap_usd(t["symbol"]) == 0 and t["symbol"] not in CFG["always"]
+                                and float(t.get("turnover24h") or 0) >= 2e7], key=lambda t: -float(t["turnover24h"]))
+                log.info("시총 정보 없는데 하루 거래대금 2천만 USDT 이상인 심볼(주식·상품 선물 후보): %s",
+                         ", ".join(t["symbol"] for t in nocap[:40]) or "없음")
         rows.sort(key=lambda t: -float(t["turnover24h"]))
         if CFG["top_n"] > 0:
             rows = rows[: CFG["top_n"]]
