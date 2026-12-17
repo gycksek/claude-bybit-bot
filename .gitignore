@@ -1,0 +1,8 @@
+.env
+bot.log
+__pycache__/
+state.json
+state.json.tmp
+.venv/
+momentum_state.json
+momentum_state.json.tmp

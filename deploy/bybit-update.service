@@ -1,0 +1,7 @@
+[Unit]
+Description=Pull bybit-bot updates from GitHub
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/bybit-update

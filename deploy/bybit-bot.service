@@ -1,0 +1,15 @@
+[Unit]
+Description=Bybit auto trading bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=BOTUSER
+WorkingDirectory=BOTDIR
+ExecStart=BOTDIR/.venv/bin/python momentum.py
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

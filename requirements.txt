@@ -1,0 +1,2 @@
+pybit>=5.8
+python-dotenv>=1.0

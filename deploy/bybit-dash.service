@@ -1,0 +1,13 @@
+[Unit]
+Description=Bybit bot dashboard
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/bybit-bot
+ExecStart=/opt/bybit-bot/.venv/bin/python dashboard.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
