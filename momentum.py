@@ -64,7 +64,8 @@ CFG = dict(
     max_spread=envf("MAX_SPREAD_PCT", 0.1) / 100,
     min_mcap_krw=envf("MIN_MARKET_CAP_KRW", 0),           # 시가총액 하한 (원). 0 = 제한 없음
     usdkrw=envf("USDKRW", 1430),                          # 원/달러 환율 (시가총액 기준 환산용)
-    always={x.strip().upper() + "USDT" for x in os.getenv("ALWAYS_SYMBOLS", "").split(",") if x.strip()},         # 1호가 간격이 이보다 넓으면 진입 안 함 (얇은 호가 = 미끄러짐)
+    always={x.strip().upper() + "USDT" for x in os.getenv("ALWAYS_SYMBOLS", "").split(",") if x.strip()},
+    aliases=dict(x.strip().upper().split(":", 1) for x in os.getenv("SYMBOL_ALIASES", "").split(",") if ":" in x),         # 1호가 간격이 이보다 넓으면 진입 안 함 (얇은 호가 = 미끄러짐)
     max_daily_loss=envf("MAX_DAILY_LOSS_USDT", 50),
     top_n=int(envf("TOP_N", 0)),                          # 0 = 전 종목
     min_turnover=envf("MIN_TURNOVER_USDT", 0),
@@ -180,6 +181,7 @@ class Bot:
     def market_cap_usd(self, symbol):
         """바이비트 심볼 → 시총 USD. 1000PEPEUSDT 처럼 앞에 배수가 붙은 심볼은 벗겨서 찾는다."""
         base = symbol[:-4]
+        base = CFG["aliases"].get(base, base)
         for cand in (base, re.sub(r"^\d+", "", base), re.sub(r"\d+$", "", base)):   # 1000PEPE, SHIB1000
             if cand in self.mcap:
                 return self.mcap[cand]
