@@ -449,6 +449,7 @@ const tm=t=>new Date(t).toLocaleString('ko-KR',{month:'numeric',day:'numeric',ho
 const dur=ms=>{const m=Math.floor(ms/60000);return m<60?m+'분':Math.floor(m/60)+'시간 '+(m%60)+'분'};
 const cls=v=>v>0?'up':v<0?'down':'';
 function tile(l,v,d,c){return `<div class="tile"><div class="l">${l}</div><div class="v ${c||''}">${v}</div>${d?`<div class="d">${d}</div>`:''}</div>`}
+const nm=o=>{const t=o.symbol.replace(/USDT$/,'');return `<b>${o.name||t}</b>`+(o.name&&o.name!==t?` <span class=muted>${t}</span>`:'')};
 function render(s){
   const st=$('#status');st.className='chip '+(s.bot==='active'||s.bot==='running'?'status-run':s.bot==='unknown'?'status-unk':'status-stop');
   st.innerHTML=`<span class="dot"></span><b>${s.bot==='active'||s.bot==='running'?'봇 가동 중':s.bot==='unknown'?'상태 불명':'봇 중지됨'}</b>`;
@@ -466,10 +467,10 @@ function render(s){
     tile('오늘 승률',wr,s.today_n?`${s.today_wins}승 ${s.today_n-s.today_wins}패`:'거래 없음')+
     tile('오늘 수수료',s.today_fee!=null?'-'+fmt(s.today_fee,3).replace(/^[+-]/,''):'-','7일 '+fmt(s.week_fee||0,2).replace(/^[+-]/,'')+' USDT','down');
   $('#pos').innerHTML=s.positions.length?`<table><tr><th>전략</th><th>종목</th><th>방향</th><th class=r>수량</th><th class=r>진입가</th><th class=r>현재가</th><th class=r>미실현</th><th class=r>익절가</th><th class=r>손절가</th><th class=r>보유</th></tr>`+
-    s.positions.map(p=>`<tr><td><span class="sid">${p.sid||'?'}</span></td><td><b>${p.name||p.symbol}</b> <span class=muted>${p.symbol.replace(/USDT$/,'')}</span></td><td><span class="side">${p.side}</span></td><td class=r>${p.size}</td><td class=r>${px(p.entry)}</td><td class=r>${px(p.mark)}</td><td class="r ${cls(p.upl)}">${fmt(p.upl,3)} (${fmt(p.upl_pct)}%)</td><td class=r>${px(p.tp)}</td><td class=r>${px(p.sl)}</td><td class=r>${p.opened?dur(s.now-p.opened):'-'}</td></tr>`).join('')+'</table>'
+    s.positions.map(p=>`<tr><td><span class="sid">${p.sid||'?'}</span></td><td>${nm(p)}</td><td><span class="side">${p.side}</span></td><td class=r>${p.size}</td><td class=r>${px(p.entry)}</td><td class=r>${px(p.mark)}</td><td class="r ${cls(p.upl)}">${fmt(p.upl,3)} (${fmt(p.upl_pct)}%)</td><td class=r>${px(p.tp)}</td><td class=r>${px(p.sl)}</td><td class=r>${p.opened?dur(s.now-p.opened):'-'}</td></tr>`).join('')+'</table>'
     :'<div class="empty">보유 포지션 없음 — 신호 대기 중</div>';
   $('#closed').innerHTML=s.closed.length?`<table><tr><th>시각</th><th>전략</th><th>종목</th><th>방향</th><th class=r>진입</th><th class=r>청산</th><th class=r>손익</th><th class=r>손익률</th><th class=r>수수료</th></tr>`+
-    s.closed.map(x=>`<tr><td>${tm(x.t)}</td><td><span class="sid">${x.sid||'?'}</span></td><td><b>${x.name||x.symbol}</b> <span class=muted>${x.symbol.replace(/USDT$/,'')}</span></td><td><span class="side">${x.side}</span></td><td class=r>${px(x.entry)}</td><td class=r>${px(x.exit)}</td><td class="r ${cls(x.pnl)}">${x.pnl>0?'▲':x.pnl<0?'▼':''} ${fmt(x.pnl,3)}</td><td class="r ${cls(x.pnl)}">${x.pct!=null?fmt(x.pct,2)+'%':'-'}</td><td class="r muted">${x.fee!=null?x.fee.toFixed(3):'-'}</td></tr>`).join('')+'</table>'
+    s.closed.map(x=>`<tr><td>${tm(x.t)}</td><td><span class="sid">${x.sid||'?'}</span></td><td>${nm(x)}</td><td><span class="side">${x.side}</span></td><td class=r>${px(x.entry)}</td><td class=r>${px(x.exit)}</td><td class="r ${cls(x.pnl)}">${x.pnl>0?'▲':x.pnl<0?'▼':''} ${fmt(x.pnl,3)}</td><td class="r ${cls(x.pnl)}">${x.pct!=null?fmt(x.pct,2)+'%':'-'}</td><td class="r muted">${x.fee!=null?x.fee.toFixed(3):'-'}</td></tr>`).join('')+'</table>'
     :'<div class="empty">아직 청산된 거래 없음</div>';
   $('#log').innerHTML=s.log.map(l=>{const e=l.replace(/[<>&]/g,ch=>({'<':'&lt;','>':'&gt;','&':'&amp;'}[ch]));return /ERROR|Traceback/.test(l)?`<span class="e">${e}</span>`:/진입|청산|TP\/SL/.test(l)?`<span class="t">${e}</span>`:e}).join('\n')||'로그 없음';
   const names={A:'5분 추세',B:'1분 역추세',C:'24시간 역추세',D:'30초 추세'};
