@@ -309,7 +309,8 @@ function render(s){
     :'<div class="empty">아직 청산된 거래 없음</div>';
   $('#log').innerHTML=s.log.map(l=>{const e=l.replace(/[<>&]/g,ch=>({'<':'&lt;','>':'&gt;','&':'&amp;'}[ch]));return /ERROR|Traceback/.test(l)?`<span class="e">${e}</span>`:/진입|청산|TP\/SL/.test(l)?`<span class="t">${e}</span>`:e}).join('\n')||'로그 없음';
   const names={A:'5분 추세',B:'1분 역추세',C:'24시간 역추세',D:'30초 추세'};
-  const rule=t=>`${t.window>=86400?'24시간':t.window>=60?(t.window/60)+'분':t.window+'초'} ${t.sign||'±'}${(+t.move).toFixed(t.move<1?2:1)}% → ${t.dir||(t.mode==='trend'?'오르면 롱·내리면 숏':'오르면 숏·내리면 롱')}`;
+  const win=t=>t.window>=86400?'24시간':t.window>=60?(t.window/60)+'분':t.window+'초';
+  const rule=t=>(t.rules&&t.rules.length)?t.rules.map(r=>`${win(t)} ${r}`).join('<br>'):`${win(t)} ${t.sign||'±'}${(+t.move).toFixed(t.move<1?2:1)}% → ${t.dir||''}`;
   const ids=(s.strats&&s.strats.length)?s.strats.map(t=>t.id):Object.keys(s.by_strat||{});
   $('#strats').innerHTML=ids.length?`<table><tr><th>전략</th><th>규칙</th><th class=r>보유</th><th class=r>오늘 손익</th><th class=r>7일 손익</th><th class=r>7일 승률</th></tr>`+
     ids.map(id=>{const t=(s.strats||[]).find(x=>x.id===id)||{},d=(s.by_strat||{})[id]||{n:0,wins:0,pnl:0,today:0,today_n:0};

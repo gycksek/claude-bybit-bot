@@ -135,7 +135,7 @@ class Bot:
                            disarmed=self.disarmed, closed_tags=self.closed_tags[-300:],
                            strats=[dict(id=t["id"], name=t["name"], window=t["window"], move=t["move"] * 100,
                                         mode=t["mode"], order=t["order"], total=t["total"], max_pos=t["max_pos"],
-                                        dir=Bot.dir_text(t), sign=Bot.sign_text(t))
+                                        dir=Bot.dir_text(t), sign=Bot.sign_text(t), rules=Bot.rule_lines(t))
                                    for t in STRATS],
                            saved=time.time()), f)
         os.replace(tmp, STATE_FILE)
@@ -214,6 +214,15 @@ class Bot:
         up_on = st["long"] if st["mode"] == "trend" else st["short"]
         down_on = st["short"] if st["mode"] == "trend" else st["long"]
         return "±" if up_on and down_on else "+" if up_on else "-" if down_on else "×"
+
+    @staticmethod
+    def rule_lines(st):
+        """규칙을 방향별로 한 줄씩: ['+2.0% → 롱', '-2.0% → 숏']"""
+        up, down = ("롱", "숏") if st["mode"] == "trend" else ("숏", "롱")
+        up_on = st["long"] if st["mode"] == "trend" else st["short"]
+        down_on = st["short"] if st["mode"] == "trend" else st["long"]
+        pct = f"{st['move'] * 100:.2f}".rstrip("0").rstrip(".")
+        return ([f"+{pct}% → {up}"] if up_on else []) + ([f"-{pct}% → {down}"] if down_on else [])
 
     @staticmethod
     def dir_text(st):
