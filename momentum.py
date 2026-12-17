@@ -12,7 +12,9 @@
 import json
 import logging
 import os
+import re
 import time
+import urllib.request
 from collections import deque
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_DOWN
@@ -59,7 +61,9 @@ CFG = dict(
     max_hold_sec=int(envf("MAX_HOLD_MIN", 0) * 60),      # 0 = 제한 없음
     cooldown_sec=int(envf("COOLDOWN_MIN", 0) * 60),      # 0 = 바로 재진입 (익절 후)
     loss_cooldown_sec=int(envf("LOSS_COOLDOWN_MIN", 5) * 60),   # 손절 후 같은 종목 재진입 금지 시간
-    max_spread=envf("MAX_SPREAD_PCT", 0.1) / 100,         # 1호가 간격이 이보다 넓으면 진입 안 함 (얇은 호가 = 미끄러짐)
+    max_spread=envf("MAX_SPREAD_PCT", 0.1) / 100,
+    min_mcap_krw=envf("MIN_MARKET_CAP_KRW", 0),           # 시가총액 하한 (원). 0 = 제한 없음
+    usdkrw=envf("USDKRW", 1430),                          # 원/달러 환율 (시가총액 기준 환산용)         # 1호가 간격이 이보다 넓으면 진입 안 함 (얇은 호가 = 미끄러짐)
     max_daily_loss=envf("MAX_DAILY_LOSS_USDT", 50),
     top_n=int(envf("TOP_N", 0)),                          # 0 = 전 종목
     min_turnover=envf("MIN_TURNOVER_USDT", 0),
@@ -122,6 +126,7 @@ class Bot:
         self.sim = {}               # DRY_RUN 가상 포지션 symbol -> dict
         self.sim_pnl = {}           # DRY_RUN 일별 손익 {date: pnl}
         self.universe_at = 0
+        self.mcap = {}              # 코인 티커(예: BTC) -> 시가총액 USD (CoinGecko, 1시간마다)
         self.load_state()
 
     # ---------- 상태 ----------
@@ -133,6 +138,7 @@ class Bot:
             self.sim = st.get("sim", {})
             self.sim_pnl = st.get("sim_pnl", {})
             self.blocked = set(st.get("blocked", []))
+            self.mcap = st.get("mcap", {})
             self.owner = st.get("owner", {})
             self.disarmed = st.get("disarmed", {})
             self.closed_tags = st.get("closed_tags", [])
@@ -141,7 +147,7 @@ class Bot:
     def save_state(self):
         tmp = STATE_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(dict(cooldown=self.cooldown, sim=self.sim, sim_pnl=self.sim_pnl, owner=self.owner, blocked=sorted(self.blocked),
+            json.dump(dict(cooldown=self.cooldown, sim=self.sim, sim_pnl=self.sim_pnl, owner=self.owner, blocked=sorted(self.blocked), mcap=self.mcap,
                            disarmed=self.disarmed, closed_tags=self.closed_tags[-300:],
                            strats=[dict(id=t["id"], name=t["name"], window=t["window"], move=t["move"] * 100,
                                         mode=t["mode"], order=t["order"], total=t["total"], max_pos=t["max_pos"],
@@ -151,10 +157,58 @@ class Bot:
         os.replace(tmp, STATE_FILE)
 
     # ---------- 시장 데이터 ----------
+    @staticmethod
+    def fetch_market_caps():
+        """CoinGecko 시가총액 상위 750개: {티커: 시총 USD}. 같은 티커가 여럿이면 큰 쪽."""
+        out = {}
+        for page in (1, 2, 3):
+            url = ("https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc"
+                   f"&per_page=250&page={page}&sparkline=false")
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                rows = json.loads(r.read().decode())
+            for c in rows:
+                sym, cap = str(c.get("symbol") or "").upper(), float(c.get("market_cap") or 0)
+                if sym and cap > out.get(sym, 0):
+                    out[sym] = cap
+            if len(rows) < 250:
+                break
+            time.sleep(1.5)
+        return out
+
+    def market_cap_usd(self, symbol):
+        """바이비트 심볼 → 시총 USD. 1000PEPEUSDT 처럼 앞에 배수가 붙은 심볼은 벗겨서 찾는다."""
+        base = symbol[:-4]
+        if base in self.mcap:
+            return self.mcap[base]
+        stripped = re.sub(r"^\d+", "", base)
+        return self.mcap.get(stripped, 0.0)
+
+    def refresh_market_caps(self):
+        if CFG["min_mcap_krw"] <= 0:
+            return
+        try:
+            caps = self.fetch_market_caps()
+            if len(caps) >= 100:
+                self.mcap = caps
+                log.info("시가총액 %d개 코인 갱신 (CoinGecko)", len(caps))
+            else:
+                log.warning("시가총액 데이터가 너무 적음 (%d개) - 이전 값 유지", len(caps))
+        except Exception as e:
+            log.warning("시가총액 조회 실패 (%s) - 이전 값 %d개 유지", str(e)[:100], len(self.mcap))
+
     def refresh_universe(self):
+        self.refresh_market_caps()
         tick = session.get_tickers(category=CAT)["result"]["list"]
         rows = [t for t in tick if t["symbol"].endswith("USDT") and "-" not in t["symbol"]
                 and float(t.get("turnover24h") or 0) >= CFG["min_turnover"]]
+        if CFG["min_mcap_krw"] > 0:
+            min_usd = CFG["min_mcap_krw"] / CFG["usdkrw"]
+            if not self.mcap:
+                log.warning("시가총액 데이터 없음 - 데이터를 받을 때까지 신규 진입 없음")
+                rows = []
+            else:
+                rows = [t for t in rows if self.market_cap_usd(t["symbol"]) >= min_usd]
         rows.sort(key=lambda t: -float(t["turnover24h"]))
         if CFG["top_n"] > 0:
             rows = rows[: CFG["top_n"]]
@@ -175,7 +229,9 @@ class Bot:
                                               min_notional=float(lf.get("minNotionalValue") or 5))
         self.universe = [s for s in self.universe if s in self.inst]
         self.universe_at = time.time()
-        log.info("감시 종목 %d개 갱신: %s ...", len(self.universe), ", ".join(self.universe[:8]))
+        log.info("감시 종목 %d개 갱신%s: %s ...", len(self.universe),
+                 f" (시총 {CFG['min_mcap_krw'] / 1e12:.1f}조원 이상)" if CFG["min_mcap_krw"] > 0 else "",
+                 ", ".join(self.universe[:8]))
         return tick
 
     def update_prices(self, tick=None):
