@@ -194,7 +194,7 @@ def state():
         if DEMO:
             bs["strats"] = [dict(id="A", name="5분 추세", window=300, move=2.0, mode="trend", max_pos=3),
                             dict(id="B", name="1분 역추세", window=60, move=1.5, mode="revert", max_pos=3),
-                            dict(id="C", name="24시간 역추세", window=86400, move=10.0, mode="revert", max_pos=3),
+                            dict(id="C", name="24시간 추세", window=86400, move=10.0, mode="trend", max_pos=3),
                             dict(id="D", name="30초 추세", window=30, move=0.5, mode="trend", max_pos=3)]
         else:
             tag_closed(closed, bs["tags"])
@@ -310,7 +310,7 @@ function render(s){
     s.closed.map(x=>`<tr><td>${tm(x.t)}</td><td><span class="sid">${x.sid||'?'}</span></td><td><b>${x.symbol}</b></td><td><span class="side">${x.side}</span></td><td class=r>${px(x.entry)}</td><td class=r>${px(x.exit)}</td><td class="r ${cls(x.pnl)}">${x.pnl>0?'▲':x.pnl<0?'▼':''} ${fmt(x.pnl,3)}</td><td class="r ${cls(x.pnl)}">${x.pct!=null?fmt(x.pct,2)+'%':'-'}</td></tr>`).join('')+'</table>'
     :'<div class="empty">아직 청산된 거래 없음</div>';
   $('#log').innerHTML=s.log.map(l=>{const e=l.replace(/[<>&]/g,ch=>({'<':'&lt;','>':'&gt;','&':'&amp;'}[ch]));return /ERROR|Traceback/.test(l)?`<span class="e">${e}</span>`:/진입|청산|TP\/SL/.test(l)?`<span class="t">${e}</span>`:e}).join('\n')||'로그 없음';
-  const names={A:'5분 추세',B:'1분 역추세',C:'24시간 역추세',D:'30초 추세'};
+  const names={A:'5분 추세',B:'1분 역추세',C:'24시간 추세',D:'30초 추세'};
   const win=t=>t.window>=86400?'24시간':t.window>=60?(t.window/60)+'분':t.window+'초';
   const rule=t=>(t.rules&&t.rules.length)?t.rules.map(r=>`${win(t)} ${r}`).join('<br>'):`${win(t)} ${t.sign||'±'}${(+t.move).toFixed(t.move<1?2:1)}% → ${t.dir||''}`;
   const ids=(s.strats&&s.strats.length)?s.strats.map(t=>t.id):Object.keys(s.by_strat||{});

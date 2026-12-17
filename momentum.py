@@ -4,7 +4,7 @@
 - 전략 (각각 종목당 ORDER_USDT, 전략별 총 TOTAL_USDT 한도. 한 종목에는 전략 불문 포지션 1개만):
     A  5분   ±2.0%  추세   : 오르면 롱, 내리면 숏
     B  1분   ±1.5%  역추세 : 오르면 숏, 내리면 롱
-    C  24시간 +10%  역추세 : 오르면 숏 (롱 없음. 같은 신호로 연속 재진입 안 함, 신호가 꺼졌다 다시 켜져야 재진입)
+    C  24시간 +10%  추세   : 오르면 롱 (숏 없음. 같은 신호로 연속 재진입 안 함, 신호가 꺼졌다 다시 켜져야 재진입)
     D  30초  +0.5%  추세   : 오르면 롱 (숏 없음)
 - 청산: 익절 = 지정가 reduce-only 주문 (순익 TP_NET_PCT + 진입 테이커 + 청산 메이커 수수료), 손절 = 거래소 스탑(SL_PCT), 봇이 매 틱 직접 감시
 - 안전: 일일 실현손실 한도(전체 합산), 서버 재시작 시 거래소 포지션 기준으로 복구
@@ -80,7 +80,7 @@ def _strat(sid, name, window, move, mode, rearm=False, long=True, short=True):
 STRATS = [st for st in [
     _strat("A", "5분 추세", CFG["window_sec"], CFG["move_pct"], "trend"),
     _strat("B", "1분 역추세", 60, 0.015, "revert"),
-    _strat("C", "24시간 역추세", 86400, 0.10, "revert", rearm=True, long=False),   # 10% 상승 → 숏만
+    _strat("C", "24시간 추세", 86400, 0.10, "trend", rearm=True, short=False),     # 10% 상승 → 롱만
     _strat("D", "30초 추세", 30, 0.005, "trend", short=False),                       # 0.5% 상승 → 롱만
 ] if st["enabled"]]
 MAX_WINDOW = max([st["window"] for st in STRATS if st["window"] < 86400] + [CFG["window_sec"]])
