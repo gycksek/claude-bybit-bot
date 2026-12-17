@@ -73,6 +73,29 @@ def settings():
     return {k: os.getenv(k, "") for k in SETTINGS_KEYS}
 
 
+def bot_state():
+    """봇이 남기는 momentum_state.json: 전략 목록, 포지션별 전략, 청산별 전략."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "momentum_state.json"), encoding="utf-8") as f:
+            st = json.load(f)
+        return dict(strats=st.get("strats", []), owner=st.get("owner", {}), tags=st.get("closed_tags", []))
+    except Exception:
+        return dict(strats=[], owner={}, tags=[])
+
+
+def tag_closed(closed, tags):
+    """청산 기록에 전략 id 붙이기: 같은 종목, 시각 차이 3분 이내 중 가장 가까운 태그."""
+    for c in closed:
+        best, bd = "?", 180_000
+        for t in tags:
+            if t["s"] == c["symbol"]:
+                d = abs(t["t"] * 1000 - c["t"])
+                if d < bd:
+                    best, bd = t["sid"], d
+        c["sid"] = best
+    return closed
+
+
 def direction(entry, exit_, pnl):
     """청산 기록에서 포지션 방향 추정: 가격이 올랐는데 이익이면 롱."""
     if entry and exit_ and pnl:
@@ -133,12 +156,12 @@ def fetch_demo():
         win = random.random() < 0.7
         pnl = round(random.uniform(0.05, 0.09), 3) if win else round(-random.uniform(0.18, 0.25), 3)
         entry = random.uniform(0.5, 150)
-        closed.append(dict(symbol=random.choice(syms), side=random.choice(["롱", "숏"]), qty="12.3", entry=entry,
+        closed.append(dict(symbol=random.choice(syms), side=random.choice(["롱", "숏"]), qty="12.3", entry=entry, sid=random.choice("ABCD"),
                            exit=entry * (1.0041 if win else 0.99), pnl=pnl, t=t))
         t += random.randint(20, 200) * 60_000
-    positions = [dict(symbol="SOLUSDT", side="롱", size="0.14", entry=142.10, mark=142.45, upl=0.049, upl_pct=0.25,
+    positions = [dict(symbol="SOLUSDT", sid="A", side="롱", size="0.14", entry=142.10, mark=142.45, upl=0.049, upl_pct=0.25,
                       tp="142.683", sl="140.679", opened=now - 14 * 60_000),
-                 dict(symbol="PEPEUSDT", side="숏", size="1800000", entry=0.00001112, mark=0.00001119, upl=-0.126,
+                 dict(symbol="PEPEUSDT", sid="D", side="숏", size="1800000", entry=0.00001112, mark=0.00001119, upl=-0.126,
                       upl_pct=-0.63, tp="0.00001107", sl="0.00001123", opened=now - 3 * 60_000)]
     bal = dict(equity=101.84, wallet=101.92, upl=-0.077, avail=61.5)
     return bal, positions, closed, []
@@ -155,9 +178,27 @@ def state():
         bal, positions, closed, errors = fetch_demo() if DEMO else fetch_live()
         now = datetime.now(timezone.utc)
         day0 = int(now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000)
+        bs = bot_state()
+        if DEMO:
+            bs["strats"] = [dict(id="A", name="5분 추세", window=300, move=2.0, mode="trend", max_pos=3),
+                            dict(id="B", name="1분 역추세", window=60, move=1.5, mode="revert", max_pos=3),
+                            dict(id="C", name="24시간 역추세", window=86400, move=10.0, mode="revert", max_pos=3),
+                            dict(id="D", name="30초 추세", window=30, move=0.5, mode="trend", max_pos=3)]
+        else:
+            tag_closed(closed, bs["tags"])
+            for p in positions:
+                p["sid"] = bs["owner"].get(p["symbol"], "?")
         today = [c for c in closed if c["t"] >= day0]
         wins = sum(1 for c in today if c["pnl"] > 0)
+        by = {}
+        for c in closed:
+            k = c.get("sid", "?")
+            d = by.setdefault(k, dict(n=0, wins=0, pnl=0.0, today=0.0, today_n=0))
+            d["n"] += 1; d["wins"] += c["pnl"] > 0; d["pnl"] += c["pnl"]
+            if c["t"] >= day0:
+                d["today"] += c["pnl"]; d["today_n"] += 1
         data = dict(
+            strats=bs["strats"], by_strat=by, held_by={k: sum(1 for p in positions if p.get("sid") == k) for k in set(by) | {t["id"] for t in bs["strats"]}},
             now=int(time.time() * 1000), bot="running" if DEMO else bot_status(), settings=settings(), errors=errors,
             balance=bal, positions=positions, closed=closed[-30:][::-1],
             today_pnl=sum(c["pnl"] for c in today), week_pnl=sum(c["pnl"] for c in closed),
@@ -203,6 +244,7 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
 th{font-size:12px;color:var(--ink2);font-weight:500;text-align:left;padding:6px 8px;border-bottom:1px solid var(--grid)}
 td{padding:7px 8px;border-bottom:1px solid var(--grid);white-space:nowrap}
 tr:last-child td{border-bottom:0}td.r,th.r{text-align:right}
+.sid{display:inline-block;min-width:20px;text-align:center;padding:1px 6px;border-radius:6px;background:rgba(51,140,237,.18);color:#8fc1f5;font-weight:600;font-size:12px}
 .side{display:inline-block;padding:1px 7px;border-radius:4px;font-size:12px;border:1px solid var(--border)}
 .empty{color:var(--ink2);padding:14px 8px;font-size:13px}
 .err{color:var(--down);font-size:12px;margin:6px 0}
@@ -218,6 +260,7 @@ pre .e{color:var(--down)}pre .t{color:var(--ink)}
 <div id="errors"></div>
 <div class="tiles" id="tiles"></div>
 <div class="card"><h2>최근 7일 누적 실현손익 (USDT)</h2><div style="position:relative"><svg id="chart"></svg><div id="tip" class="tip"></div></div></div>
+<div class="card"><h2>전략별 현황</h2><div class="scroll" id="strats"></div></div>
 <div class="card"><h2>보유 포지션</h2><div class="scroll" id="pos"></div></div>
 <div class="two">
 <div class="card"><h2>최근 청산 내역</h2><div class="scroll" id="closed"></div></div>
@@ -236,10 +279,10 @@ function tile(l,v,d,c){return `<div class="tile"><div class="l">${l}</div><div c
 function render(s){
   const st=$('#status');st.className='chip '+(s.bot==='active'||s.bot==='running'?'status-run':s.bot==='unknown'?'status-unk':'status-stop');
   st.innerHTML=`<span class="dot"></span><b>${s.bot==='active'||s.bot==='running'?'봇 가동 중':s.bot==='unknown'?'상태 불명':'봇 중지됨'}</b>`;
-  const c=s.settings;$('#cfg').innerHTML=`종목당 <b>${c.ORDER_USDT}</b> / 총 <b>${c.TOTAL_USDT}</b> USDT · ±<b>${c.MOVE_PCT}%</b>/${c.WINDOW_MIN}분 · 익절 <b>${c.TP_NET_PCT}%</b> · 손절 <b>${c.SL_PCT}%</b>${c.DRY_RUN==='true'?' · <b>모의</b>':''}`;
+  const c=s.settings;$('#cfg').innerHTML=`전략 <b>${(s.strats||[]).length||1}개</b> · 종목당 <b>${c.ORDER_USDT}</b> / 전략별 총 <b>${c.TOTAL_USDT}</b> USDT · 익절 <b>${c.TP_NET_PCT}%</b> · 손절 <b>${c.SL_PCT}%</b>${c.DRY_RUN==='true'?' · <b>모의</b>':''}`;
   $('#upd').textContent='갱신 '+new Date(s.now).toLocaleTimeString('ko-KR',{hour12:false})+' · 버전 '+(s.version||'-');
   $('#errors').innerHTML=s.errors.map(e=>`<div class="err">⚠ ${e}</div>`).join('');
-  const b=s.balance,maxPos=Math.max(1,Math.floor(+c.TOTAL_USDT/ +c.ORDER_USDT));
+  const b=s.balance,maxPos=(s.strats&&s.strats.length)?s.strats.reduce((a,t)=>a+t.max_pos,0):Math.max(1,Math.floor(+c.TOTAL_USDT/ +c.ORDER_USDT));
   const wr=s.today_n?Math.round(s.today_wins/s.today_n*100)+'%':'-';
   $('#tiles').innerHTML=
     tile('계좌 자산',b.equity!=null?money(b.equity)+' <span style="font-size:13px;color:var(--ink2)">USDT</span>':'-',b.avail!=null?'주문 가능 '+money(b.avail):'')+
@@ -248,13 +291,20 @@ function render(s){
     tile('미실현 손익',b.upl!=null?fmt(b.upl):'-','보유 중 포지션 합계',cls(b.upl||0))+
     tile('보유 포지션',`${s.positions.length} <span style="font-size:13px;color:var(--ink2)">/ ${maxPos}</span>`,'')+
     tile('오늘 승률',wr,s.today_n?`${s.today_wins}승 ${s.today_n-s.today_wins}패`:'거래 없음');
-  $('#pos').innerHTML=s.positions.length?`<table><tr><th>종목</th><th>방향</th><th class=r>수량</th><th class=r>진입가</th><th class=r>현재가</th><th class=r>미실현</th><th class=r>익절가</th><th class=r>손절가</th><th class=r>보유</th></tr>`+
-    s.positions.map(p=>`<tr><td><b>${p.symbol}</b></td><td><span class="side">${p.side}</span></td><td class=r>${p.size}</td><td class=r>${px(p.entry)}</td><td class=r>${px(p.mark)}</td><td class="r ${cls(p.upl)}">${fmt(p.upl,3)} (${fmt(p.upl_pct)}%)</td><td class=r>${px(p.tp)}</td><td class=r>${px(p.sl)}</td><td class=r>${p.opened?dur(s.now-p.opened):'-'}</td></tr>`).join('')+'</table>'
+  $('#pos').innerHTML=s.positions.length?`<table><tr><th>전략</th><th>종목</th><th>방향</th><th class=r>수량</th><th class=r>진입가</th><th class=r>현재가</th><th class=r>미실현</th><th class=r>익절가</th><th class=r>손절가</th><th class=r>보유</th></tr>`+
+    s.positions.map(p=>`<tr><td><span class="sid">${p.sid||'?'}</span></td><td><b>${p.symbol}</b></td><td><span class="side">${p.side}</span></td><td class=r>${p.size}</td><td class=r>${px(p.entry)}</td><td class=r>${px(p.mark)}</td><td class="r ${cls(p.upl)}">${fmt(p.upl,3)} (${fmt(p.upl_pct)}%)</td><td class=r>${px(p.tp)}</td><td class=r>${px(p.sl)}</td><td class=r>${p.opened?dur(s.now-p.opened):'-'}</td></tr>`).join('')+'</table>'
     :'<div class="empty">보유 포지션 없음 — 신호 대기 중</div>';
-  $('#closed').innerHTML=s.closed.length?`<table><tr><th>시각</th><th>종목</th><th>방향</th><th class=r>진입</th><th class=r>청산</th><th class=r>손익</th></tr>`+
-    s.closed.map(x=>`<tr><td>${tm(x.t)}</td><td><b>${x.symbol}</b></td><td><span class="side">${x.side}</span></td><td class=r>${px(x.entry)}</td><td class=r>${px(x.exit)}</td><td class="r ${cls(x.pnl)}">${x.pnl>0?'▲':x.pnl<0?'▼':''} ${fmt(x.pnl,3)}</td></tr>`).join('')+'</table>'
+  $('#closed').innerHTML=s.closed.length?`<table><tr><th>시각</th><th>전략</th><th>종목</th><th>방향</th><th class=r>진입</th><th class=r>청산</th><th class=r>손익</th></tr>`+
+    s.closed.map(x=>`<tr><td>${tm(x.t)}</td><td><span class="sid">${x.sid||'?'}</span></td><td><b>${x.symbol}</b></td><td><span class="side">${x.side}</span></td><td class=r>${px(x.entry)}</td><td class=r>${px(x.exit)}</td><td class="r ${cls(x.pnl)}">${x.pnl>0?'▲':x.pnl<0?'▼':''} ${fmt(x.pnl,3)}</td></tr>`).join('')+'</table>'
     :'<div class="empty">아직 청산된 거래 없음</div>';
   $('#log').innerHTML=s.log.map(l=>{const e=l.replace(/[<>&]/g,ch=>({'<':'&lt;','>':'&gt;','&':'&amp;'}[ch]));return /ERROR|Traceback/.test(l)?`<span class="e">${e}</span>`:/진입|청산|TP\/SL/.test(l)?`<span class="t">${e}</span>`:e}).join('\n')||'로그 없음';
+  const names={A:'5분 추세',B:'1분 역추세',C:'24시간 역추세',D:'30초 추세'};
+  const rule=t=>`${t.window>=86400?'24시간':t.window>=60?(t.window/60)+'분':t.window+'초'} ±${(+t.move).toFixed(t.move<1?2:1)}% → ${t.mode==='trend'?'오르면 롱·내리면 숏':'오르면 숏·내리면 롱'}`;
+  const ids=(s.strats&&s.strats.length)?s.strats.map(t=>t.id):Object.keys(s.by_strat||{});
+  $('#strats').innerHTML=ids.length?`<table><tr><th>전략</th><th>규칙</th><th class=r>보유</th><th class=r>오늘 손익</th><th class=r>7일 손익</th><th class=r>7일 승률</th></tr>`+
+    ids.map(id=>{const t=(s.strats||[]).find(x=>x.id===id)||{},d=(s.by_strat||{})[id]||{n:0,wins:0,pnl:0,today:0,today_n:0};
+      return `<tr><td><span class="sid">${id}</span> ${t.name||names[id]||''}</td><td class=muted>${t.window?rule(t):'-'}</td><td class=r>${(s.held_by||{})[id]||0}${t.max_pos?' / '+t.max_pos:''}</td><td class="r ${cls(d.today)}">${fmt(d.today,3)} <span class=muted>(${d.today_n}건)</span></td><td class="r ${cls(d.pnl)}">${fmt(d.pnl,3)}</td><td class=r>${d.n?Math.round(d.wins/d.n*100)+'%':'-'} <span class=muted>${d.n?d.wins+'승 '+(d.n-d.wins)+'패':''}</span></td></tr>`}).join('')+'</table>'
+    :'<div class="empty">봇이 전략 정보를 아직 기록하지 않음</div>';
   chart(s.curve);
 }
 let CUR=[];

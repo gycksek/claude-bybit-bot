@@ -1,9 +1,13 @@
-"""Bybit USDT 무기한선물 급등/급락 추격 초단타 봇 (1배).
+"""Bybit USDT 무기한선물 초단타 봇 (1배) - 전략 4개 동시 운용.
 
 - 감시: 모든 USDT 무기한 (TOP_N/MIN_TURNOVER_USDT 로 좁힐 수 있음, 1시간마다 갱신)
-- 진입: 5분 전 대비 +2% 이상 → 롱, -2% 이상 → 숏 (종목당 ORDER_USDT, 동시 최대 TOTAL_USDT/ORDER_USDT 개)
-- 청산: 거래소 TP/SL 만 (익절 = 순익 TP_NET_PCT + 왕복 수수료, 손절 = SL_PCT). MAX_HOLD_MIN>0 이면 시간 초과 시 시장가 정리
-- 안전: 일일 실현손실 한도, 서버 재시작 시 거래소 포지션 기준으로 복구 (COOLDOWN_MIN>0 이면 재진입 대기)
+- 전략 (각각 종목당 ORDER_USDT, 전략별 총 TOTAL_USDT 한도. 한 종목에는 전략 불문 포지션 1개만):
+    A  5분   ±2.0%  추세   : 오르면 롱, 내리면 숏
+    B  1분   ±1.5%  역추세 : 오르면 숏, 내리면 롱
+    C  24시간 ±10%  역추세 : 오르면 숏, 내리면 롱 (같은 신호로 연속 재진입 안 함, 신호가 꺼졌다 다시 켜져야 재진입)
+    D  30초  ±0.5%  추세   : 오르면 롱, 내리면 숏
+- 청산: 거래소 TP/SL (익절 = 순익 TP_NET_PCT + 왕복 수수료, 손절 = SL_PCT) + 봇이 매 틱 직접 감시
+- 안전: 일일 실현손실 한도(전체 합산), 서버 재시작 시 거래소 포지션 기준으로 복구
 """
 import json
 import logging
@@ -56,6 +60,26 @@ CFG = dict(
 CFG["tp_gross"] = CFG["tp_net"] + 2 * CFG["taker_fee"]
 CFG["max_pos"] = max(1, int(CFG["total_usdt"] // CFG["order_usdt"]))
 STATE_FILE = "momentum_state.json"
+
+
+def _strat(sid, name, window, move, mode, rearm=False):
+    """전략 설정. .env 의 STRAT_<ID>_ENABLED / _ORDER_USDT / _TOTAL_USDT / _MOVE_PCT / _WINDOW_SEC 로 개별 조정 가능."""
+    g = lambda k, d: os.getenv(f"STRAT_{sid}_{k}", d)
+    order = float(g("ORDER_USDT", CFG["order_usdt"]))
+    total = float(g("TOTAL_USDT", CFG["total_usdt"]))
+    return dict(id=sid, name=name, enabled=str(g("ENABLED", "true")).strip().lower() in ("1", "true", "yes"),
+                window=int(float(g("WINDOW_SEC", window))), move=float(g("MOVE_PCT", move * 100)) / 100,
+                mode=mode, rearm=rearm, order=order, total=total, max_pos=max(1, int(total // order)))
+
+
+# mode: trend = 오르면 롱/내리면 숏, revert = 오르면 숏/내리면 롱. window 86400 은 거래소 24시간 변동률 사용
+STRATS = [st for st in [
+    _strat("A", "5분 추세", CFG["window_sec"], CFG["move_pct"], "trend"),
+    _strat("B", "1분 역추세", 60, 0.015, "revert"),
+    _strat("C", "24시간 역추세", 86400, 0.10, "revert", rearm=True),
+    _strat("D", "30초 추세", 30, 0.005, "trend"),
+] if st["enabled"]]
+MAX_WINDOW = max([st["window"] for st in STRATS if st["window"] < 86400] + [CFG["window_sec"]])
 CAT = "linear"
 
 session = HTTP(testnet=CFG["testnet"], api_key=os.getenv("BYBIT_API_KEY"),
@@ -73,6 +97,11 @@ class Bot:
         self.universe = []          # 감시 심볼
         self.inst = {}              # symbol -> {qty_step, min_qty, tick, min_notional}
         self.hist = {}              # symbol -> deque[(ts, price)]
+        self.pct24 = {}             # symbol -> 거래소 24시간 변동률
+        self.owner = {}             # symbol -> 전략 id (어느 전략이 연 포지션인지)
+        self.disarmed = {}          # "sid:symbol" -> True : 신호가 한 번 꺼질 때까지 재진입 금지 (rearm 전략)
+        self.closed_tags = []       # 청산 기록 [{s, sid, t}] - 대시보드에서 전략별 손익 집계용
+        self.unknown_warned = set()
         self.cooldown = {}          # symbol -> 재진입 가능 시각
         self.skip = set()           # 최소수량 미달 등으로 제외한 심볼
         self.sim = {}               # DRY_RUN 가상 포지션 symbol -> dict
@@ -88,12 +117,20 @@ class Bot:
             self.cooldown = st.get("cooldown", {})
             self.sim = st.get("sim", {})
             self.sim_pnl = st.get("sim_pnl", {})
-            log.info("상태 복원: 쿨다운 %d개, 가상포지션 %d개", len(self.cooldown), len(self.sim))
+            self.owner = st.get("owner", {})
+            self.disarmed = st.get("disarmed", {})
+            self.closed_tags = st.get("closed_tags", [])
+            log.info("상태 복원: 포지션 소유 %d개, 가상포지션 %d개", len(self.owner), len(self.sim))
 
     def save_state(self):
         tmp = STATE_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(dict(cooldown=self.cooldown, sim=self.sim, sim_pnl=self.sim_pnl), f)
+            json.dump(dict(cooldown=self.cooldown, sim=self.sim, sim_pnl=self.sim_pnl, owner=self.owner,
+                           disarmed=self.disarmed, closed_tags=self.closed_tags[-300:],
+                           strats=[dict(id=t["id"], name=t["name"], window=t["window"], move=t["move"] * 100,
+                                        mode=t["mode"], order=t["order"], total=t["total"], max_pos=t["max_pos"])
+                                   for t in STRATS],
+                           saved=time.time()), f)
         os.replace(tmp, STATE_FILE)
 
     # ---------- 시장 데이터 ----------
@@ -133,27 +170,49 @@ class Bot:
             if s in self.inst:
                 p = float(t["lastPrice"])
                 prices[s] = p
+                try:
+                    self.pct24[s] = float(t.get("price24hPcnt") or 0)
+                except (TypeError, ValueError):
+                    pass
                 d = self.hist.setdefault(s, deque())
                 d.append((now, p))
-                while d and d[0][0] < now - CFG["window_sec"] - 60:
+                while d and d[0][0] < now - MAX_WINDOW - 60:
                     d.popleft()
         return prices
 
-    def change_5m(self, s):
-        """window_sec 이전 가격 대비 변동률. 데이터 부족하면 None."""
+    def change(self, s, window):
+        """window 초 전 가격 대비 변동률. 24시간(86400)은 거래소 값 사용. 데이터 부족하면 None."""
+        if window >= 86400:
+            return self.pct24.get(s)
         d = self.hist.get(s)
         if not d:
             return None
         now, last = d[-1]
         ref = None
         for ts, p in d:
-            if ts <= now - CFG["window_sec"]:
+            if ts <= now - window:
                 ref = p
             else:
                 break
         if ref is None:
             return None
         return last / ref - 1
+
+    def change_5m(self, s):
+        return self.change(s, CFG["window_sec"])
+
+    @staticmethod
+    def signal(st, chg):
+        """전략 기준 충족 시 진입 방향(Buy/Sell), 아니면 None."""
+        if chg is None or abs(chg) < st["move"]:
+            return None
+        up = chg > 0
+        long = up if st["mode"] == "trend" else not up
+        if long and CFG["allow_long"]:
+            return "Buy"
+        if not long and CFG["allow_short"]:
+            return "Sell"
+        return None
 
     # ---------- 포지션 ----------
     def open_positions(self):
@@ -198,16 +257,20 @@ class Bot:
             tp, sl = entry * (1 - CFG["tp_gross"]), entry * (1 + CFG["sl"])
         return q(tp, tick), q(sl, tick)
 
-    def enter(self, s, side, px, reason):
+    def enter(self, s, side, px, reason, st=None):
+        st = st or STRATS[0]
         inst = self.inst[s]
-        qty = q(CFG["order_usdt"] / px, inst["qty_step"])
+        qty = q(st["order"] / px, inst["qty_step"])
         if float(qty) < float(inst["min_qty"]) or float(qty) * px < inst["min_notional"]:
             log.warning("%s 최소 수량 미달 (qty=%s) - 다음 갱신까지 제외", s, qty)
             self.skip.add(s)
             return
         tag = "(DRY_RUN)" if CFG["dry_run"] else ""
-        log.info("진입 %s %s qty=%s @ %s [%s] %s", "롱" if side == "Buy" else "숏", s, qty, px, reason, tag)
+        log.info("진입 %s %s qty=%s @ %s [%s %s] %s", "롱" if side == "Buy" else "숏", s, qty, px, st["id"], reason, tag)
         self.cooldown[s] = time.time() + CFG["cooldown_sec"]
+        self.owner[s] = st["id"]
+        if st["rearm"]:
+            self.disarmed[f"{st['id']}:{s}"] = True
         if CFG["dry_run"]:
             tp, sl = self.tp_sl_prices(side, px, inst["tick"])
             self.sim[s] = dict(side=side, size=qty, entry=px, tp=tp, sl=sl, opened=time.time())
@@ -251,8 +314,10 @@ class Bot:
         side = "Sell" if pos["side"] == "Buy" else "Buy"
         pnl = (px - pos["entry"]) * float(pos["size"]) * (1 if pos["side"] == "Buy" else -1)
         pnl -= 2 * CFG["taker_fee"] * px * float(pos["size"])
-        log.info("청산(%s) %s %s @ %s 손익≈%.3f USDT %s", reason, s, pos["side"], px, pnl,
+        sid = self.owner.pop(s, "?")
+        log.info("청산(%s) [%s] %s %s @ %s 손익≈%.3f USDT %s", reason, sid, s, pos["side"], px, pnl,
                  "(DRY_RUN)" if CFG["dry_run"] else "")
+        self.closed_tags.append(dict(s=s, sid=sid, t=time.time()))
         if CFG["dry_run"]:
             today = datetime.now(timezone.utc).date().isoformat()
             self.sim_pnl[today] = self.sim_pnl.get(today, 0.0) + pnl
@@ -272,6 +337,19 @@ class Bot:
         prices = self.update_prices(tick)
         now = time.time()
         positions = self.open_positions()
+
+        # 포지션 소유 전략 정리: 거래소 TP/SL 로 사라진 포지션은 청산 기록에 남기고, 출처 모를 포지션은 '?' 로 표시
+        for s in [s for s in self.owner if s not in positions]:
+            sid = self.owner.pop(s)
+            self.closed_tags.append(dict(s=s, sid=sid, t=now))
+            log.info("청산 확인(거래소 TP/SL) [%s] %s", sid, s)
+            self.save_state()
+        for s in positions:
+            if s not in self.owner:
+                self.owner[s] = "?"
+                if s not in self.unknown_warned:
+                    self.unknown_warned.add(s)
+                    log.info("기존 포지션 %s 발견 (전략 미상) - TP/SL 감시만 하고 슬롯에는 포함 안 함", s)
 
         # 보유 포지션 관리
         for s, pos in positions.items():
@@ -301,23 +379,27 @@ class Bot:
             if int(now) % 600 < CFG["poll_sec"]:
                 log.warning("일일 손실 한도 도달 (%.2f USDT) - 신규 진입 중단", pnl)
             return
-        slots = CFG["max_pos"] - len(positions)
-        if slots <= 0:
-            return
-        cands = []
-        for s in self.universe:
-            if s in positions or s in self.skip or self.cooldown.get(s, 0) > now:
-                continue
-            chg = self.change_5m(s)
-            if chg is None:
-                continue
-            if chg >= CFG["move_pct"] and CFG["allow_long"]:
-                cands.append((abs(chg), s, "Buy", chg))
-            elif chg <= -CFG["move_pct"] and CFG["allow_short"]:
-                cands.append((abs(chg), s, "Sell", chg))
-        cands.sort(reverse=True)
-        for _, s, side, chg in cands[:slots]:
-            self.enter(s, side, prices[s], f"5분 {chg:+.2%}")
+        taken = set(positions)
+        for st in STRATS:
+            held = sum(1 for s, sid in self.owner.items() if sid == st["id"] and s in positions)
+            slots = st["max_pos"] - held
+            cands = []
+            for s in self.universe:
+                chg = self.change(s, st["window"])
+                key = f"{st['id']}:{s}"
+                if st["rearm"] and key in self.disarmed and (chg is None or abs(chg) < st["move"]):
+                    self.disarmed.pop(key, None)       # 신호가 꺼짐 → 다음 신호부터 재진입 허용
+                if slots <= 0 or s in taken or s in self.skip or self.cooldown.get(s, 0) > now:
+                    continue
+                if st["rearm"] and key in self.disarmed:
+                    continue
+                side = self.signal(st, chg)
+                if side:
+                    cands.append((abs(chg), s, side, chg))
+            cands.sort(reverse=True)
+            for _, s, side, chg in cands[:max(0, slots)]:
+                taken.add(s)
+                self.enter(s, side, prices[s], f"{st['name']} {chg:+.2%}", st)
 
     def run(self):
         log.info("시작: %s 선물(1배), DRY_RUN=%s, 종목당 %.0f / 총 %.0f USDT (최대 %d개), "
@@ -327,6 +409,11 @@ class Bot:
                  CFG["tp_net"] * 100, CFG["tp_gross"] * 100, CFG["sl"] * 100)
         log.info("감시: %s, 재진입 대기 %d분, 보유시간 제한 %s", "전 종목" if CFG["top_n"] == 0 else f"상위 {CFG['top_n']}개",
                  CFG["cooldown_sec"] // 60, "없음" if CFG["max_hold_sec"] == 0 else f"{CFG['max_hold_sec'] // 60}분")
+        for st in STRATS:
+            log.info("전략 %s %s: %s ±%.2f%% → %s, 종목당 %.0f / 총 %.0f USDT (최대 %d개)%s", st["id"], st["name"],
+                     "24시간" if st["window"] >= 86400 else f"{st['window']}초", st["move"] * 100,
+                     "오르면 롱·내리면 숏" if st["mode"] == "trend" else "오르면 숏·내리면 롱",
+                     st["order"], st["total"], st["max_pos"], " (신호 재점등 시 재진입)" if st["rearm"] else "")
         while True:
             t0 = time.time()
             try:
