@@ -123,7 +123,14 @@ def fetch_live():
 
     positions = []
     try:
-        for p in session.get_positions(category=CAT, settleCoin="USDT")["result"]["list"]:
+        rows, cursor = [], ""
+        for _ in range(20):
+            r = session.get_positions(category=CAT, settleCoin="USDT", limit=200, cursor=cursor)["result"]
+            rows += r["list"]
+            cursor = r.get("nextPageCursor") or ""
+            if not cursor:
+                break
+        for p in rows:
             if float(p["size"]) <= 0:
                 continue
             entry, mark = float(p["avgPrice"]), float(p.get("markPrice") or 0)
@@ -136,10 +143,15 @@ def fetch_live():
     except Exception as e:
         errors.append(f"포지션 조회 실패: {e}")
     try:  # 익절은 지정가 reduce-only 주문으로 걸려 있으므로 미체결 주문에서 익절가를 가져온다
-        tp_by = {}
-        for o in session.get_open_orders(category=CAT, settleCoin="USDT", limit=50)["result"]["list"]:
-            if o.get("reduceOnly") and o.get("orderType") == "Limit":
-                tp_by[o["symbol"]] = o["price"]
+        tp_by, cursor = {}, ""
+        for _ in range(20):
+            r = session.get_open_orders(category=CAT, settleCoin="USDT", limit=50, cursor=cursor)["result"]
+            for o in r["list"]:
+                if o.get("reduceOnly") and o.get("orderType") == "Limit":
+                    tp_by[o["symbol"]] = o["price"]
+            cursor = r.get("nextPageCursor") or ""
+            if not cursor:
+                break
         for p in positions:
             if not p["tp"]:
                 p["tp"] = tp_by.get(p["symbol"], "")

@@ -351,13 +351,17 @@ class Bot:
     def open_positions(self):
         if CFG["dry_run"]:
             return dict(self.sim)
-        out = {}
-        res = session.get_positions(category=CAT, settleCoin="USDT")["result"]["list"]
-        for p in res:
-            if float(p["size"]) > 0:
-                out[p["symbol"]] = dict(side=p["side"], size=p["size"], entry=float(p["avgPrice"]),
-                                        tp=p.get("takeProfit") or "", sl=p.get("stopLoss") or "",
-                                        opened=int(p.get("createdTime") or p.get("updatedTime") or 0) / 1000)
+        out, cursor = {}, ""
+        for _ in range(20):   # 한 페이지 최대 200개. 끝까지 읽어야 뒷 페이지 포지션을 "사라짐"으로 오판하지 않음
+            r = session.get_positions(category=CAT, settleCoin="USDT", limit=200, cursor=cursor)["result"]
+            for p in r["list"]:
+                if float(p["size"]) > 0:
+                    out[p["symbol"]] = dict(side=p["side"], size=p["size"], entry=float(p["avgPrice"]),
+                                            tp=p.get("takeProfit") or "", sl=p.get("stopLoss") or "",
+                                            opened=int(p.get("createdTime") or p.get("updatedTime") or 0) / 1000)
+            cursor = r.get("nextPageCursor") or ""
+            if not cursor:
+                break
         return out
 
     def tp_orders(self):
@@ -365,7 +369,7 @@ class Bot:
         if CFG["dry_run"]:
             return {}
         out, cursor = {}, ""
-        for _ in range(5):
+        for _ in range(20):
             r = session.get_open_orders(category=CAT, settleCoin="USDT", limit=50, cursor=cursor)["result"]
             for o in r["list"]:
                 if o.get("reduceOnly") and o.get("orderType") == "Limit":
@@ -374,6 +378,17 @@ class Bot:
             if not cursor:
                 break
         return out
+
+    # 전략 기록을 잃은 포지션 복구 규칙: (전략 id, 대상 심볼 집합 또는 None=전체, 진입 시각 범위 UTC epoch)
+    RECOVER_RULES = [("E", "always", 1797508080, 1797508170)]   # 2026-12-17 11:48:00~11:49:30 E 1회 매수
+
+    def recover_owner(self, s, pos):
+        for sid, scope, t0, t1 in self.RECOVER_RULES:
+            if scope == "always" and s not in CFG["always"]:
+                continue
+            if pos.get("opened") and t0 <= pos["opened"] <= t1:
+                return sid
+        return None
 
     def after_loss(self, s, why):
         """손절 뒤에는 같은 종목을 LOSS_COOLDOWN_MIN 동안 쉰다 (급등락 중 연속 손절 방지)."""
@@ -486,6 +501,13 @@ class Bot:
             except Exception as e:
                 log.warning("%s 손절 등록 실패 (%s) - 봇이 직접 감시", s, str(e)[:120])
         orders = self.tp_orders() if orders is None else orders
+        if s in orders and abs(orders[s]["price"] / float(tp) - 1) > 0.0005:
+            try:
+                session.cancel_order(category=CAT, symbol=s, orderId=orders[s]["id"])
+                log.info("%s 익절 지정가 %s → %s 로 교체", s, orders[s]["price"], tp)
+                orders.pop(s, None)
+            except Exception as e:
+                log.warning("%s 익절 주문 취소 실패 (%s)", s, str(e)[:120])
         if s not in orders:
             try:
                 r = session.place_order(category=CAT, symbol=s, side="Sell" if pos["side"] == "Buy" else "Buy",
@@ -543,7 +565,14 @@ class Bot:
                 self.after_loss(s, "거래소 스탑")
             self.save_state()
         for s in positions:
-            if s not in self.owner:
+            if self.owner.get(s, "?") == "?":
+                recovered = self.recover_owner(s, positions[s])
+                if recovered:
+                    if self.owner.get(s) != recovered:
+                        self.owner[s] = recovered
+                        log.info("포지션 %s 의 전략 기록 복구 → %s", s, recovered)
+                        self.save_state()
+                    continue
                 self.owner[s] = "?"
                 if s not in self.unknown_warned:
                     self.unknown_warned.add(s)
@@ -574,7 +603,8 @@ class Bot:
                     if s not in orders or over >= CFG["tp_overshoot"]:
                         self.close(s, pos, px, "익절(봇 직접)")
                         continue
-                if self.sl_stale(pos, sl, self.inst[s]["tick"]) or s not in orders:
+                tp_stale = s in orders and abs(orders[s]["price"] / float(tp) - 1) > 0.0005
+                if self.sl_stale(pos, sl, self.inst[s]["tick"]) or s not in orders or tp_stale:
                     self.protect(s, pos, px, orders)
             if CFG["max_hold_sec"] > 0 and pos["opened"] and now - pos["opened"] > CFG["max_hold_sec"]:
                 self.close(s, pos, px, "보유시간 초과")
