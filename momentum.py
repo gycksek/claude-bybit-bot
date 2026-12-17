@@ -8,6 +8,7 @@
     D  30초  +0.5%  추세   : 오르면 롱 (숏 없음)
     E  주식·상품 24h +3% → 롱, 1회성 매수 (익절 2% 손절 3%)
     F  24시간 +5%   추세   : 오르면 롱 (숏 없음, 신호가 꺼졌다 다시 켜져야 재진입)
+    G  24시간 +3%   추세   : 오르면 롱 (숏 없음, 신호가 꺼졌다 다시 켜져야 재진입)
 - 청산: 익절 = 지정가 reduce-only 주문 (순익 TP_NET_PCT + 진입 테이커 + 청산 메이커 수수료), 손절 = 거래소 스탑(SL_PCT), 봇이 매 틱 직접 감시
 - 안전: 일일 실현손실 한도(전체 합산), 서버 재시작 시 거래소 포지션 기준으로 복구
 """
@@ -107,6 +108,7 @@ ALL_STRATS = [
     _strat("E", "주식 24h 급등 (1회)", 86400, 0.03, "trend", rearm=True, short=False,   # 주식·상품 선물 24h +3% → 롱, 1회성
            tp_net=0.02, sl=0.03, order=20, total=600, only_always=True, once=True),
     _strat("F", "24시간 급등", 86400, 0.05, "trend", rearm=True, short=False),          # 전 종목 24h +5% → 롱
+    _strat("G", "24시간 상승", 86400, 0.03, "trend", rearm=True, short=False),          # 전 종목 24h +3% → 롱
 ]
 STRATS = [st for st in ALL_STRATS if st["enabled"]]
 STRAT_BY_ID = {st["id"]: st for st in ALL_STRATS}   # 꺼진 전략의 기존 포지션도 그 전략의 익절·손절로 관리
