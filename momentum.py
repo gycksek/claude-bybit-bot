@@ -24,6 +24,8 @@ from pybit.unified_trading import HTTP
 load_dotenv()
 # 전략 설정은 저장소의 params.env 가 .env 보다 우선 (실행 폴더 → 저장소 클론 순서로 찾음)
 for _p in (os.path.join(os.path.dirname(os.path.abspath(__file__)), "params.env"), "/opt/bybit-bot-src/params.env"):
+    if os.getenv("PARAMS_FILE", "") == "none":   # 테스트용: params.env 무시
+        break
     if os.path.exists(_p):
         load_dotenv(_p, override=True)
         break
@@ -55,7 +57,9 @@ CFG = dict(
     taker_fee=envf("TAKER_FEE_PCT", 0.055) / 100,
     maker_fee=envf("MAKER_FEE_PCT", 0.02) / 100,        # 지정가 익절 체결 수수료
     max_hold_sec=int(envf("MAX_HOLD_MIN", 0) * 60),      # 0 = 제한 없음
-    cooldown_sec=int(envf("COOLDOWN_MIN", 0) * 60),      # 0 = 바로 재진입
+    cooldown_sec=int(envf("COOLDOWN_MIN", 0) * 60),      # 0 = 바로 재진입 (익절 후)
+    loss_cooldown_sec=int(envf("LOSS_COOLDOWN_MIN", 5) * 60),   # 손절 후 같은 종목 재진입 금지 시간
+    max_spread=envf("MAX_SPREAD_PCT", 0.1) / 100,         # 1호가 간격이 이보다 넓으면 진입 안 함 (얇은 호가 = 미끄러짐)
     max_daily_loss=envf("MAX_DAILY_LOSS_USDT", 50),
     top_n=int(envf("TOP_N", 0)),                          # 0 = 전 종목
     min_turnover=envf("MIN_TURNOVER_USDT", 0),
@@ -107,6 +111,7 @@ class Bot:
         self.inst = {}              # symbol -> {qty_step, min_qty, tick, min_notional}
         self.hist = {}              # symbol -> deque[(ts, price)]
         self.pct24 = {}             # symbol -> 거래소 24시간 변동률
+        self.spread = {}            # symbol -> (매도1호가-매수1호가)/매수1호가
         self.owner = {}             # symbol -> 전략 id (어느 전략이 연 포지션인지)
         self.disarmed = {}          # "sid:symbol" -> True : 신호가 한 번 꺼질 때까지 재진입 금지 (rearm 전략)
         self.closed_tags = []       # 청산 기록 [{s, sid, t}] - 대시보드에서 전략별 손익 집계용
@@ -184,6 +189,8 @@ class Bot:
                 prices[s] = p
                 try:
                     self.pct24[s] = float(t.get("price24hPcnt") or 0)
+                    bid, ask = float(t.get("bid1Price") or 0), float(t.get("ask1Price") or 0)
+                    self.spread[s] = (ask - bid) / bid if bid > 0 and ask > 0 else 0.0
                 except (TypeError, ValueError):
                     pass
                 d = self.hist.setdefault(s, deque())
@@ -276,6 +283,19 @@ class Bot:
             if not cursor:
                 break
         return out
+
+    def after_loss(self, s, why):
+        """손절 뒤에는 같은 종목을 LOSS_COOLDOWN_MIN 동안 쉰다 (급등락 중 연속 손절 방지)."""
+        if CFG["loss_cooldown_sec"] > 0:
+            self.cooldown[s] = max(self.cooldown.get(s, 0), time.time() + CFG["loss_cooldown_sec"])
+            log.info("%s 손절(%s) → %d분간 재진입 금지", s, why, CFG["loss_cooldown_sec"] // 60)
+
+    def last_closed_pnl(self, s):
+        try:
+            rows = session.get_closed_pnl(category=CAT, symbol=s, limit=1)["result"]["list"]
+            return float(rows[0]["closedPnl"]) if rows else None
+        except Exception:
+            return None
 
     def cancel_orders(self, s):
         try:
@@ -399,6 +419,8 @@ class Bot:
                                     reduceOnly=True, positionIdx=0)
             log.info("청산 응답: %s", r.get("retMsg"))
         self.cooldown[s] = time.time() + CFG["cooldown_sec"]
+        if "손절" in reason or pnl < 0:
+            self.after_loss(s, reason)
         self.save_state()
 
     # ---------- 루프 ----------
@@ -421,7 +443,10 @@ class Bot:
         for s in [s for s in self.owner if s not in positions]:
             sid = self.owner.pop(s)
             self.closed_tags.append(dict(s=s, sid=sid, t=now))
-            log.info("청산 확인(거래소 TP/SL) [%s] %s", sid, s)
+            pnl = None if CFG["dry_run"] else self.last_closed_pnl(s)
+            log.info("청산 확인(거래소) [%s] %s 손익 %s", sid, s, "?" if pnl is None else f"{pnl:+.3f}")
+            if pnl is not None and pnl < 0:
+                self.after_loss(s, "거래소 스탑")
             self.save_state()
         for s in positions:
             if s not in self.owner:
@@ -481,6 +506,8 @@ class Bot:
                 if st["rearm"] and key in self.disarmed:
                     continue
                 side = self.signal(st, chg)
+                if side and self.spread.get(s, 0.0) > CFG["max_spread"]:
+                    continue   # 호가가 얇은 종목은 미끄러짐이 커서 건너뜀
                 if side:
                     cands.append((abs(chg), s, side, chg))
             cands.sort(reverse=True)
@@ -504,8 +531,10 @@ class Bot:
                  "테스트넷" if CFG["testnet"] else "★실전★", CFG["dry_run"], CFG["order_usdt"],
                  CFG["total_usdt"], CFG["max_pos"], CFG["move_pct"] * 100, CFG["window_sec"] // 60,
                  CFG["tp_net"] * 100, CFG["tp_gross"] * 100, CFG["sl"] * 100)
-        log.info("감시: %s, 재진입 대기 %d분, 보유시간 제한 %s", "전 종목" if CFG["top_n"] == 0 else f"상위 {CFG['top_n']}개",
-                 CFG["cooldown_sec"] // 60, "없음" if CFG["max_hold_sec"] == 0 else f"{CFG['max_hold_sec'] // 60}분")
+        log.info("감시: %s, 재진입 대기 %d분 (손절 후 %d분), 최대 스프레드 %.2f%%, 보유시간 제한 %s",
+                 "전 종목" if CFG["top_n"] == 0 else f"상위 {CFG['top_n']}개", CFG["cooldown_sec"] // 60,
+                 CFG["loss_cooldown_sec"] // 60, CFG["max_spread"] * 100,
+                 "없음" if CFG["max_hold_sec"] == 0 else f"{CFG['max_hold_sec'] // 60}분")
         for st in STRATS:
             log.info("전략 %s %s: %s %s%.2f%% → %s, 종목당 %.0f / 총 %.0f USDT (최대 %d개)%s", st["id"], st["name"],
                      "24시간" if st["window"] >= 86400 else f"{st['window']}초", self.sign_text(st), st["move"] * 100,

@@ -20,6 +20,8 @@ from dotenv import load_dotenv
 load_dotenv()
 # 전략 설정은 저장소의 params.env 가 .env 보다 우선 (실행 폴더 → 저장소 클론 순서로 찾음)
 for _p in (os.path.join(os.path.dirname(os.path.abspath(__file__)), "params.env"), "/opt/bybit-bot-src/params.env"):
+    if os.getenv("PARAMS_FILE", "") == "none":   # 테스트용: params.env 무시
+        break
     if os.path.exists(_p):
         load_dotenv(_p, override=True)
         break
