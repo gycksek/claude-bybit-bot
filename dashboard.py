@@ -236,6 +236,13 @@ def _safe(fn, *a):
 
 
 ALWAYS = {x.strip().upper() + "USDT" for x in os.getenv("ALWAYS_SYMBOLS", "").split(",") if x.strip()}
+STOCK_NAMES = {"TSLA": "테슬라", "NVDA": "엔비디아", "AAPL": "애플", "MSFT": "마이크로소프트", "AMZN": "아마존", "GOOGL": "구글(알파벳)",
+               "META": "메타", "MSTR": "마이크로스트래티지", "COIN": "코인베이스", "HOOD": "로빈후드", "CRCL": "서클", "PLTR": "팔란티어",
+               "NFLX": "넷플릭스", "INTC": "인텔", "ORCL": "오라클", "AVGO": "브로드컴", "MU": "마이크론", "SNDK": "샌디스크",
+               "SKHYNIX": "SK하이닉스", "AMD": "AMD", "GME": "게임스탑", "SPY": "S&P500 ETF", "QQQ": "나스닥100 ETF",
+               "SOXL": "반도체 3배 ETF", "SOXS": "반도체 인버스 3배 ETF", "TQQQ": "나스닥 3배 ETF", "KORU": "한국 3배 ETF",
+               "XAU": "금", "XAG": "은", "CL": "원유(WTI)"}
+STOCK_MIN_CHG = 3.0   # 이 이상 오른 종목만 표시
 
 
 def stock_perps():
@@ -244,8 +251,11 @@ def stock_perps():
     try:
         for t in session.get_tickers(category=CAT)["result"]["list"]:
             if t["symbol"] in ALWAYS:
-                out.append(dict(symbol=t["symbol"][:-4], px=float(t["lastPrice"]), chg=float(t.get("price24hPcnt") or 0) * 100,
-                                vol=float(t.get("turnover24h") or 0)))
+                chg = float(t.get("price24hPcnt") or 0) * 100
+                if chg >= STOCK_MIN_CHG:
+                    tk = t["symbol"][:-4]
+                    out.append(dict(symbol=tk, name=STOCK_NAMES.get(tk, tk), px=float(t["lastPrice"]), chg=chg,
+                                    vol=float(t.get("turnover24h") or 0)))
     except Exception:
         pass
     out.sort(key=lambda x: -x["chg"])
@@ -283,8 +293,8 @@ def state():
                 ("SMH", "반도체", 3.1), ("BOTZ", "AI·로봇", 2.4), ("URA", "우라늄", 1.9), ("XLK", "기술", 1.2), ("ITA", "방산", 0.8),
                 ("QQQ", "나스닥100", 0.7), ("SPY", "S&P500", 0.3), ("GLD", "금", -0.2), ("XBI", "바이오", -0.9), ("XLE", "에너지", -1.4),
                 ("TAN", "태양광", -2.2), ("KWEB", "중국 테크", -2.8)]], ""
-            sp = [dict(symbol=k, px=p, chg=c, vol=1e8) for k, p, c in [("NVDA", 184.2, 4.1), ("MU", 251.0, 3.6), ("SKHYNIX", 610.5, 2.9),
-                  ("TSLA", 455.3, 1.2), ("SOXL", 48.7, 9.3), ("XAU", 4310.0, -0.3), ("SOXS", 5.1, -8.8)]]
+            sp = [dict(symbol=k, name=STOCK_NAMES.get(k, k), px=p, chg=c, vol=1e8) for k, p, c in
+                  [("SOXL", 48.7, 9.3), ("NVDA", 184.2, 4.1), ("MU", 251.0, 3.6)]]
         else:
             th, th_err = themes()
             if th_err:
@@ -376,7 +386,7 @@ pre .e{color:var(--down)}pre .t{color:var(--ink)}
 <div id="errors"></div>
 <div class="tiles" id="tiles"></div>
 <div class="card"><h2>최근 7일 누적 실현손익 (USDT)</h2><div style="position:relative"><svg id="chart"></svg><div id="tip" class="tip"></div></div></div>
-<div class="card"><h2>오늘의 주식 테마 <span class="muted" style="font-weight:400;font-size:12px">· 미국 섹터·테마 ETF 최근 거래일 등락 (야후 파이낸스) · 오른쪽은 바이비트 주식·상품 선물 24시간 등락</span></h2><div class="scroll" id="themes"></div></div>
+<div class="card"><h2>오늘의 주식 테마 <span class="muted" style="font-weight:400;font-size:12px">· 미국 섹터·테마 ETF 최근 거래일 등락 (야후 파이낸스) · 오른쪽은 바이비트 주식·상품 선물 중 24시간 3% 이상 오른 것</span></h2><div class="scroll" id="themes"></div></div>
 <div class="card"><h2>전략별 현황</h2><div class="scroll" id="strats"></div></div>
 <div class="card"><h2>보유 포지션</h2><div class="scroll" id="pos"></div></div>
 <div class="two">
@@ -427,12 +437,12 @@ function render(s){
     :'<div class="empty">봇이 전략 정보를 아직 기록하지 않음</div>';
   const th=s.themes||[],sp=s.stock_perps||[];
   const trow=t=>`<tr><td><b>${t.name}</b> <span class=muted>${t.ticker}</span></td><td class="r ${cls(t.chg)}">${fmt(t.chg,2)}%</td></tr>`;
-  const srow=t=>`<tr><td><b>${t.symbol}</b></td><td class=r>${px(t.px)}</td><td class="r ${cls(t.chg)}">${fmt(t.chg,2)}%</td></tr>`;
+  const srow=t=>`<tr><td><b>${t.name||t.symbol}</b> <span class=muted>${t.symbol}</span></td><td class=r>${px(t.px)}</td><td class="r ${cls(t.chg)}">${fmt(t.chg,2)}%</td></tr>`;
   const half=Math.ceil(th.length/2);
   $('#themes').innerHTML=(th.length||sp.length)?`<div class="themes3">
     <div><div class="sub">테마 ETF 상승 순 1~${half}</div><table><tr><th>테마</th><th class=r>등락</th></tr>${th.slice(0,half).map(trow).join('')}</table></div>
     <div><div class="sub">테마 ETF 상승 순 ${half+1}~${th.length}</div><table><tr><th>테마</th><th class=r>등락</th></tr>${th.slice(half).map(trow).join('')}</table></div>
-    <div><div class="sub">바이비트 주식·상품 선물 24h</div><table><tr><th>종목</th><th class=r>현재가</th><th class=r>24h</th></tr>${sp.map(srow).join('')||'<tr><td colspan=3 class=muted>없음</td></tr>'}</table></div></div>`
+    <div><div class="sub">바이비트 주식·상품 선물 · 24h +3% 이상</div><table><tr><th>종목</th><th class=r>현재가</th><th class=r>24h</th></tr>${sp.map(srow).join('')||'<tr><td colspan=3 class=muted>3% 이상 오른 종목 없음</td></tr>'}</table></div></div>`
     :'<div class="empty">테마 데이터를 아직 받지 못함</div>';
   chart(s.curve);
 }
