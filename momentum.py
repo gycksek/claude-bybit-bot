@@ -496,6 +496,7 @@ class Bot:
                      "24시간" if st["window"] >= 86400 else f"{st['window']}초", self.sign_text(st), st["move"] * 100,
                      self.dir_text(st),
                      st["order"], st["total"], st["max_pos"], " (신호 재점등 시 재진입)" if st["rearm"] else "")
+        self.save_state()   # 전략 정보를 대시보드가 바로 읽을 수 있게 시작 즉시 기록
         while True:
             t0 = time.time()
             try:
