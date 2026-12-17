@@ -82,21 +82,24 @@ STATE_FILE = "momentum_state.json"
 
 
 def _strat(sid, name, window, move, mode, rearm=False, long=True, short=True, tp_net=None, sl=None,
-           order=None, total=None, only_always=False, once=False):
-    """전략 설정. params.env 의 STRAT_<ID>_ENABLED / _LONG / _SHORT / _ORDER_USDT / _TOTAL_USDT / _MOVE_PCT / _WINDOW_SEC
-    / _TP_NET_PCT / _SL_PCT 로 개별 조정 가능. only_always = 주식·상품(ALWAYS_SYMBOLS)만 대상."""
+           order=None, total=None, only_always=False, once=False, move_max=None, min_mcap=None):
+    """전략 설정. params.env 의 STRAT_<ID>_ENABLED / _LONG / _SHORT / _ORDER_USDT / _TOTAL_USDT / _MOVE_PCT / _MOVE_MAX_PCT
+    / _WINDOW_SEC / _TP_NET_PCT / _SL_PCT / _MIN_MCAP_USD(또는 _MIN_MCAP_KRW) 로 개별 조정 가능.
+    only_always = 주식·상품(ALWAYS_SYMBOLS)만 대상. move_max = 변동률 상한(구간 전략). min_mcap = 시총 하한 USD(주식·상품은 면제)."""
     g = lambda k, d: os.getenv(f"STRAT_{sid}_{k}", d)
     b = lambda k, d: str(g(k, d)).strip().lower() in ("1", "true", "yes")
     order = float(g("ORDER_USDT", order if order is not None else CFG["order_usdt"]))
     total = float(g("TOTAL_USDT", total if total is not None else CFG["total_usdt"]))
     tp_net = float(g("TP_NET_PCT", (tp_net if tp_net is not None else CFG["tp_net"]) * 100)) / 100
     sl = float(g("SL_PCT", (sl if sl is not None else CFG["sl"]) * 100)) / 100
+    move_max = float(g("MOVE_MAX_PCT", (move_max or 0) * 100)) / 100 or None
+    min_mcap = float(g("MIN_MCAP_USD", 0)) or float(g("MIN_MCAP_KRW", 0)) / envf("USDKRW", 1430) or (min_mcap or 0)
     return dict(id=sid, name=name, enabled=b("ENABLED", True), long=b("LONG", long) and CFG["allow_long"],
                 short=b("SHORT", short) and CFG["allow_short"],
                 window=int(float(g("WINDOW_SEC", window))), move=float(g("MOVE_PCT", move * 100)) / 100,
                 mode=mode, rearm=rearm, order=order, total=total, max_pos=max(1, int(total // order)),
                 tp_net=tp_net, tp_gross=tp_net + CFG["taker_fee"] + CFG["maker_fee"], sl=sl, only_always=only_always,
-                once=b("ONCE", once))   # once: 시작 후 한 번만 진입하고 끝 (1회성 매수)
+                once=b("ONCE", once), move_max=move_max, min_mcap=min_mcap)   # once: 시작 후 한 번만 진입하고 끝 (1회성 매수)
 
 
 # mode: trend = 오르면 롱/내리면 숏, revert = 오르면 숏/내리면 롱. window 86400 은 거래소 24시간 변동률 사용
@@ -109,9 +112,14 @@ ALL_STRATS = [
            tp_net=0.02, sl=0.03, order=20, total=600, only_always=True, once=True),
     _strat("F", "24시간 급등", 86400, 0.05, "trend", rearm=True, short=False),          # 전 종목 24h +5% → 롱
     _strat("G", "24시간 상승", 86400, 0.03, "trend", rearm=True, short=False),          # 전 종목 24h +3% → 롱
+    _strat("H", "24시간 2~10% 상승", 86400, 0.02, "trend", rearm=True, short=False, move_max=0.10),    # 24h +2%~+10% → 롱
+    _strat("I", "24시간 7~15% 하락", 86400, 0.07, "revert", rearm=True, short=False, move_max=0.15),   # 24h -7%~-15% → 롱
+    _strat("J", "시총 1조↑ 3% 하락", 86400, 0.03, "revert", rearm=True, short=False,                  # 시총 1조원 이상, 24h -3% → 롱
+           min_mcap=1e12 / envf("USDKRW", 1430)),
 ]
 STRATS = [st for st in ALL_STRATS if st["enabled"]]
 STRAT_BY_ID = {st["id"]: st for st in ALL_STRATS}   # 꺼진 전략의 기존 포지션도 그 전략의 익절·손절로 관리
+NEED_MCAP = CFG["min_mcap_usd"] > 0 or any(st["min_mcap"] > 0 for st in STRATS)   # 시총 데이터가 필요한가
 MAX_WINDOW = max([st["window"] for st in STRATS if st["window"] < 86400] + [CFG["window_sec"]])
 CAT = "linear"
 
@@ -204,7 +212,7 @@ class Bot:
         return 0.0
 
     def refresh_market_caps(self):
-        if CFG["min_mcap_usd"] <= 0:
+        if not NEED_MCAP:
             return
         try:
             caps = self.fetch_market_caps()
@@ -316,15 +324,28 @@ class Bot:
         return "±" if up_on and down_on else "+" if up_on else "-" if down_on else "×"
 
     @staticmethod
+    def pct_text(st):
+        """변동률 기준 문자열: '2' 또는 구간이면 '2~10'."""
+        f = lambda v: f"{v * 100:.2f}".rstrip("0").rstrip(".")
+        return f(st["move"]) + (f"~{f(st['move_max'])}" if st.get("move_max") else "")
+
+    @staticmethod
+    def mcap_text(usd):
+        krw = usd * envf("USDKRW", 1430)
+        return f"{krw / 1e12:g}조원" if krw >= 1e12 else f"{krw / 1e8:,.0f}억원"
+
+    @staticmethod
     def rule_lines(st):
         """규칙을 방향별로 한 줄씩: ['+2.0% → 롱', '-2.0% → 숏']"""
         up, down = ("롱", "숏") if st["mode"] == "trend" else ("숏", "롱")
         up_on = st["long"] if st["mode"] == "trend" else st["short"]
         down_on = st["short"] if st["mode"] == "trend" else st["long"]
-        pct = f"{st['move'] * 100:.2f}".rstrip("0").rstrip(".")
+        pct = Bot.pct_text(st)
         extra = []
         if st.get("only_always"):
             extra.append("주식·상품만")
+        if st.get("min_mcap"):
+            extra.append(f"시총 {Bot.mcap_text(st['min_mcap'])} 이상")
         if st.get("once"):
             extra.append("1회성")
         if abs(st["tp_net"] - CFG["tp_net"]) > 1e-9 or abs(st["sl"] - CFG["sl"]) > 1e-9:
@@ -340,9 +361,14 @@ class Bot:
         return "·".join(parts) or "비활성"
 
     @staticmethod
+    def in_band(st, chg):
+        """변동률이 전략의 기준 구간 안인가 (하한 이상, 상한이 있으면 상한 이하)."""
+        return chg is not None and abs(chg) >= st["move"] and (not st.get("move_max") or abs(chg) <= st["move_max"])
+
+    @staticmethod
     def signal(st, chg):
         """전략 기준 충족 시 진입 방향(Buy/Sell), 아니면 None."""
-        if chg is None or abs(chg) < st["move"]:
+        if not Bot.in_band(st, chg):
             return None
         up = chg > 0
         long = up if st["mode"] == "trend" else not up
@@ -630,7 +656,7 @@ class Bot:
             for s in self.universe:
                 chg = self.change(s, st["window"])
                 key = f"{st['id']}:{s}"
-                if st["rearm"] and key in self.disarmed and (chg is None or abs(chg) < st["move"]):
+                if st["rearm"] and key in self.disarmed and not self.in_band(st, chg):
                     self.disarmed.pop(key, None)       # 신호가 꺼짐 → 다음 신호부터 재진입 허용
                 if slots <= 0 or s in taken or s in self.skip or s in self.blocked or self.cooldown.get(s, 0) > now:
                     continue
@@ -638,6 +664,8 @@ class Bot:
                     continue
                 if st["only_always"] and s not in CFG["always"]:
                     continue
+                if st["min_mcap"] and s not in CFG["always"] and self.market_cap_usd(s) < st["min_mcap"]:
+                    continue   # 시총 미달 (시총 데이터가 없으면 코인은 모두 제외, 주식·상품은 면제)
                 side = self.signal(st, chg)
                 if side and self.spread.get(s, 0.0) > CFG["max_spread"]:
                     continue   # 호가가 얇은 종목은 미끄러짐이 커서 건너뜀
@@ -673,10 +701,12 @@ class Bot:
                  CFG["loss_cooldown_sec"] // 60, CFG["max_spread"] * 100,
                  "없음" if CFG["max_hold_sec"] == 0 else f"{CFG['max_hold_sec'] // 60}분")
         for st in STRATS:
-            log.info("전략 %s %s: %s %s%.2f%% → %s, 종목당 %.0f / 총 %.0f USDT (최대 %d개), 익절 %g%% 손절 %g%%%s%s", st["id"], st["name"],
-                     "24시간" if st["window"] >= 86400 else f"{st['window']}초", self.sign_text(st), st["move"] * 100,
+            log.info("전략 %s %s: %s %s%s%% → %s, 종목당 %.0f / 총 %.0f USDT (최대 %d개), 익절 %g%% 손절 %g%%%s%s%s", st["id"], st["name"],
+                     "24시간" if st["window"] >= 86400 else f"{st['window']}초", self.sign_text(st), self.pct_text(st),
                      self.dir_text(st), st["order"], st["total"], st["max_pos"], st["tp_net"] * 100, st["sl"] * 100,
-                     " [주식·상품만]" if st["only_always"] else "", " (신호 재점등 시 재진입)" if st["rearm"] else "")
+                     " [주식·상품만]" if st["only_always"] else "",
+                     f" [시총 {self.mcap_text(st['min_mcap'])} 이상, 주식·상품 면제]" if st["min_mcap"] else "",
+                     " (신호 재점등 시 재진입)" if st["rearm"] else "")
         self.save_state()   # 전략 정보를 대시보드가 바로 읽을 수 있게 시작 즉시 기록
         while True:
             t0 = time.time()
