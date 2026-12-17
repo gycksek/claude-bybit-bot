@@ -47,6 +47,16 @@ def bot_status():
         return "unknown"
 
 
+def code_version():
+    """서버에 배포된 코드 버전(깃 커밋 앞 7자리). 자동 업데이트가 동작하는지 한눈에 확인용."""
+    try:
+        out = subprocess.run(["git", "-C", "/opt/bybit-bot-src", "rev-parse", "--short", "HEAD"],
+                             capture_output=True, text=True, timeout=5)
+        return out.stdout.strip() or "-"
+    except Exception:
+        return "-"
+
+
 def log_tail(n=25):
     try:
         with open(LOG_FILE, "rb") as f:
@@ -153,7 +163,7 @@ def state():
             today_pnl=sum(c["pnl"] for c in today), week_pnl=sum(c["pnl"] for c in closed),
             today_n=len(today), today_wins=wins,
             curve=[dict(t=c["t"], v=round(s, 4)) for c, s in zip(closed, _cumsum(c["pnl"] for c in closed))],
-            log=log_tail(),
+            log=log_tail(), version=code_version(),
         )
         _cache.update(t=time.time(), data=data)
         return data
@@ -227,7 +237,7 @@ function render(s){
   const st=$('#status');st.className='chip '+(s.bot==='active'||s.bot==='running'?'status-run':s.bot==='unknown'?'status-unk':'status-stop');
   st.innerHTML=`<span class="dot"></span><b>${s.bot==='active'||s.bot==='running'?'봇 가동 중':s.bot==='unknown'?'상태 불명':'봇 중지됨'}</b>`;
   const c=s.settings;$('#cfg').innerHTML=`종목당 <b>${c.ORDER_USDT}</b> / 총 <b>${c.TOTAL_USDT}</b> USDT · ±<b>${c.MOVE_PCT}%</b>/${c.WINDOW_MIN}분 · 익절 <b>${c.TP_NET_PCT}%</b> · 손절 <b>${c.SL_PCT}%</b>${c.DRY_RUN==='true'?' · <b>모의</b>':''}`;
-  $('#upd').textContent='갱신 '+new Date(s.now).toLocaleTimeString('ko-KR',{hour12:false});
+  $('#upd').textContent='갱신 '+new Date(s.now).toLocaleTimeString('ko-KR',{hour12:false})+' · 버전 '+(s.version||'-');
   $('#errors').innerHTML=s.errors.map(e=>`<div class="err">⚠ ${e}</div>`).join('');
   const b=s.balance,maxPos=Math.max(1,Math.floor(+c.TOTAL_USDT/ +c.ORDER_USDT));
   const wr=s.today_n?Math.round(s.today_wins/s.today_n*100)+'%':'-';
