@@ -4,8 +4,8 @@
 - 전략 (각각 종목당 ORDER_USDT, 전략별 총 TOTAL_USDT 한도. 한 종목에는 전략 불문 포지션 1개만):
     A  5분   ±2.0%  추세   : 오르면 롱, 내리면 숏
     B  1분   ±1.5%  역추세 : 오르면 숏, 내리면 롱
-    C  24시간 ±10%  역추세 : 오르면 숏, 내리면 롱 (같은 신호로 연속 재진입 안 함, 신호가 꺼졌다 다시 켜져야 재진입)
-    D  30초  ±0.5%  추세   : 오르면 롱, 내리면 숏
+    C  24시간 +10%  역추세 : 오르면 숏 (롱 없음. 같은 신호로 연속 재진입 안 함, 신호가 꺼졌다 다시 켜져야 재진입)
+    D  30초  +0.5%  추세   : 오르면 롱 (숏 없음)
 - 청산: 익절 = 지정가 reduce-only 주문 (순익 TP_NET_PCT + 진입 테이커 + 청산 메이커 수수료), 손절 = 거래소 스탑(SL_PCT), 봇이 매 틱 직접 감시
 - 안전: 일일 실현손실 한도(전체 합산), 서버 재시작 시 거래소 포지션 기준으로 복구
 """
@@ -64,12 +64,14 @@ CFG["max_pos"] = max(1, int(CFG["total_usdt"] // CFG["order_usdt"]))
 STATE_FILE = "momentum_state.json"
 
 
-def _strat(sid, name, window, move, mode, rearm=False):
-    """전략 설정. .env 의 STRAT_<ID>_ENABLED / _ORDER_USDT / _TOTAL_USDT / _MOVE_PCT / _WINDOW_SEC 로 개별 조정 가능."""
+def _strat(sid, name, window, move, mode, rearm=False, long=True, short=True):
+    """전략 설정. .env 의 STRAT_<ID>_ENABLED / _LONG / _SHORT / _ORDER_USDT / _TOTAL_USDT / _MOVE_PCT / _WINDOW_SEC 로 개별 조정 가능."""
     g = lambda k, d: os.getenv(f"STRAT_{sid}_{k}", d)
+    b = lambda k, d: str(g(k, d)).strip().lower() in ("1", "true", "yes")
     order = float(g("ORDER_USDT", CFG["order_usdt"]))
     total = float(g("TOTAL_USDT", CFG["total_usdt"]))
-    return dict(id=sid, name=name, enabled=str(g("ENABLED", "true")).strip().lower() in ("1", "true", "yes"),
+    return dict(id=sid, name=name, enabled=b("ENABLED", True), long=b("LONG", long) and CFG["allow_long"],
+                short=b("SHORT", short) and CFG["allow_short"],
                 window=int(float(g("WINDOW_SEC", window))), move=float(g("MOVE_PCT", move * 100)) / 100,
                 mode=mode, rearm=rearm, order=order, total=total, max_pos=max(1, int(total // order)))
 
@@ -78,8 +80,8 @@ def _strat(sid, name, window, move, mode, rearm=False):
 STRATS = [st for st in [
     _strat("A", "5분 추세", CFG["window_sec"], CFG["move_pct"], "trend"),
     _strat("B", "1분 역추세", 60, 0.015, "revert"),
-    _strat("C", "24시간 역추세", 86400, 0.10, "revert", rearm=True),
-    _strat("D", "30초 추세", 30, 0.005, "trend"),
+    _strat("C", "24시간 역추세", 86400, 0.10, "revert", rearm=True, long=False),   # 10% 상승 → 숏만
+    _strat("D", "30초 추세", 30, 0.005, "trend", short=False),                       # 0.5% 상승 → 롱만
 ] if st["enabled"]]
 MAX_WINDOW = max([st["window"] for st in STRATS if st["window"] < 86400] + [CFG["window_sec"]])
 CAT = "linear"
@@ -132,7 +134,8 @@ class Bot:
             json.dump(dict(cooldown=self.cooldown, sim=self.sim, sim_pnl=self.sim_pnl, owner=self.owner, blocked=sorted(self.blocked),
                            disarmed=self.disarmed, closed_tags=self.closed_tags[-300:],
                            strats=[dict(id=t["id"], name=t["name"], window=t["window"], move=t["move"] * 100,
-                                        mode=t["mode"], order=t["order"], total=t["total"], max_pos=t["max_pos"])
+                                        mode=t["mode"], order=t["order"], total=t["total"], max_pos=t["max_pos"],
+                                        dir=Bot.dir_text(t))
                                    for t in STRATS],
                            saved=time.time()), f)
         os.replace(tmp, STATE_FILE)
@@ -206,15 +209,22 @@ class Bot:
         return self.change(s, CFG["window_sec"])
 
     @staticmethod
+    def dir_text(st):
+        up, down = ("롱", "숏") if st["mode"] == "trend" else ("숏", "롱")
+        parts = ([f"오르면 {up}"] if (st["long"] if up == "롱" else st["short"]) else []) + \
+                ([f"내리면 {down}"] if (st["long"] if down == "롱" else st["short"]) else [])
+        return "·".join(parts) or "비활성"
+
+    @staticmethod
     def signal(st, chg):
         """전략 기준 충족 시 진입 방향(Buy/Sell), 아니면 None."""
         if chg is None or abs(chg) < st["move"]:
             return None
         up = chg > 0
         long = up if st["mode"] == "trend" else not up
-        if long and CFG["allow_long"]:
+        if long and st["long"]:
             return "Buy"
-        if not long and CFG["allow_short"]:
+        if not long and st["short"]:
             return "Sell"
         return None
 
@@ -468,7 +478,7 @@ class Bot:
         for st in STRATS:
             log.info("전략 %s %s: %s ±%.2f%% → %s, 종목당 %.0f / 총 %.0f USDT (최대 %d개)%s", st["id"], st["name"],
                      "24시간" if st["window"] >= 86400 else f"{st['window']}초", st["move"] * 100,
-                     "오르면 롱·내리면 숏" if st["mode"] == "trend" else "오르면 숏·내리면 롱",
+                     self.dir_text(st),
                      st["order"], st["total"], st["max_pos"], " (신호 재점등 시 재진입)" if st["rearm"] else "")
         while True:
             t0 = time.time()
