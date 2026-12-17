@@ -135,7 +135,7 @@ class Bot:
                            disarmed=self.disarmed, closed_tags=self.closed_tags[-300:],
                            strats=[dict(id=t["id"], name=t["name"], window=t["window"], move=t["move"] * 100,
                                         mode=t["mode"], order=t["order"], total=t["total"], max_pos=t["max_pos"],
-                                        dir=Bot.dir_text(t))
+                                        dir=Bot.dir_text(t), sign=Bot.sign_text(t))
                                    for t in STRATS],
                            saved=time.time()), f)
         os.replace(tmp, STATE_FILE)
@@ -207,6 +207,13 @@ class Bot:
 
     def change_5m(self, s):
         return self.change(s, CFG["window_sec"])
+
+    @staticmethod
+    def sign_text(st):
+        """감시 방향 부호: 상승만 보면 +, 하락만 보면 -, 둘 다 보면 ±."""
+        up_on = st["long"] if st["mode"] == "trend" else st["short"]
+        down_on = st["short"] if st["mode"] == "trend" else st["long"]
+        return "±" if up_on and down_on else "+" if up_on else "-" if down_on else "×"
 
     @staticmethod
     def dir_text(st):
@@ -476,8 +483,8 @@ class Bot:
         log.info("감시: %s, 재진입 대기 %d분, 보유시간 제한 %s", "전 종목" if CFG["top_n"] == 0 else f"상위 {CFG['top_n']}개",
                  CFG["cooldown_sec"] // 60, "없음" if CFG["max_hold_sec"] == 0 else f"{CFG['max_hold_sec'] // 60}분")
         for st in STRATS:
-            log.info("전략 %s %s: %s ±%.2f%% → %s, 종목당 %.0f / 총 %.0f USDT (최대 %d개)%s", st["id"], st["name"],
-                     "24시간" if st["window"] >= 86400 else f"{st['window']}초", st["move"] * 100,
+            log.info("전략 %s %s: %s %s%.2f%% → %s, 종목당 %.0f / 총 %.0f USDT (최대 %d개)%s", st["id"], st["name"],
+                     "24시간" if st["window"] >= 86400 else f"{st['window']}초", self.sign_text(st), st["move"] * 100,
                      self.dir_text(st),
                      st["order"], st["total"], st["max_pos"], " (신호 재점등 시 재진입)" if st["rearm"] else "")
         while True:
