@@ -79,7 +79,7 @@ STATE_FILE = "momentum_state.json"
 
 
 def _strat(sid, name, window, move, mode, rearm=False, long=True, short=True, tp_net=None, sl=None,
-           order=None, total=None, only_always=False):
+           order=None, total=None, only_always=False, once=False):
     """전략 설정. params.env 의 STRAT_<ID>_ENABLED / _LONG / _SHORT / _ORDER_USDT / _TOTAL_USDT / _MOVE_PCT / _WINDOW_SEC
     / _TP_NET_PCT / _SL_PCT 로 개별 조정 가능. only_always = 주식·상품(ALWAYS_SYMBOLS)만 대상."""
     g = lambda k, d: os.getenv(f"STRAT_{sid}_{k}", d)
@@ -92,19 +92,21 @@ def _strat(sid, name, window, move, mode, rearm=False, long=True, short=True, tp
                 short=b("SHORT", short) and CFG["allow_short"],
                 window=int(float(g("WINDOW_SEC", window))), move=float(g("MOVE_PCT", move * 100)) / 100,
                 mode=mode, rearm=rearm, order=order, total=total, max_pos=max(1, int(total // order)),
-                tp_net=tp_net, tp_gross=tp_net + CFG["taker_fee"] + CFG["maker_fee"], sl=sl, only_always=only_always)
+                tp_net=tp_net, tp_gross=tp_net + CFG["taker_fee"] + CFG["maker_fee"], sl=sl, only_always=only_always,
+                once=b("ONCE", once))   # once: 시작 후 한 번만 진입하고 끝 (1회성 매수)
 
 
 # mode: trend = 오르면 롱/내리면 숏, revert = 오르면 숏/내리면 롱. window 86400 은 거래소 24시간 변동률 사용
-STRATS = [st for st in [
+ALL_STRATS = [
     _strat("A", "5분 추세", CFG["window_sec"], CFG["move_pct"], "trend"),
     _strat("B", "1분 역추세", 60, 0.015, "revert"),
     _strat("C", "24시간 역추세", 86400, 0.10, "revert", rearm=True, short=False),   # 10% 하락 → 롱만
     _strat("D", "30초 추세", 30, 0.005, "trend", short=False),                       # 0.5% 상승 → 롱만
-    _strat("E", "주식 24h 급등", 86400, 0.03, "trend", rearm=True, short=False,       # 주식·상품 선물 24h +3% → 롱
-           tp_net=0.02, sl=0.03, order=20, total=600, only_always=True),
-] if st["enabled"]]
-STRAT_BY_ID = {st["id"]: st for st in STRATS}
+    _strat("E", "주식 24h 급등 (1회)", 86400, 0.03, "trend", rearm=True, short=False,   # 주식·상품 선물 24h +3% → 롱, 1회성
+           tp_net=0.02, sl=0.03, order=20, total=600, only_always=True, once=True),
+]
+STRATS = [st for st in ALL_STRATS if st["enabled"]]
+STRAT_BY_ID = {st["id"]: st for st in ALL_STRATS}   # 꺼진 전략의 기존 포지션도 그 전략의 익절·손절로 관리
 MAX_WINDOW = max([st["window"] for st in STRATS if st["window"] < 86400] + [CFG["window_sec"]])
 CAT = "linear"
 
@@ -128,6 +130,7 @@ class Bot:
         self.owner = {}             # symbol -> 전략 id (어느 전략이 연 포지션인지)
         self.disarmed = {}          # "sid:symbol" -> True : 신호가 한 번 꺼질 때까지 재진입 금지 (rearm 전략)
         self.closed_tags = []       # 청산 기록 [{s, sid, t}] - 대시보드에서 전략별 손익 집계용
+        self.once_done = set()      # 1회성 전략 중 이미 실행한 것
         self.unknown_warned = set()
         self.cooldown = {}          # symbol -> 재진입 가능 시각
         self.skip = set()           # 최소수량 미달 등으로 제외한 심볼 (1시간마다 초기화)
@@ -151,13 +154,14 @@ class Bot:
             self.owner = st.get("owner", {})
             self.disarmed = st.get("disarmed", {})
             self.closed_tags = st.get("closed_tags", [])
+            self.once_done = set(st.get("once_done", []))
             log.info("상태 복원: 포지션 소유 %d개, 가상포지션 %d개", len(self.owner), len(self.sim))
 
     def save_state(self):
         tmp = STATE_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(dict(cooldown=self.cooldown, sim=self.sim, sim_pnl=self.sim_pnl, owner=self.owner, blocked=sorted(self.blocked), mcap=self.mcap,
-                           disarmed=self.disarmed, closed_tags=self.closed_tags[-300:],
+                           disarmed=self.disarmed, closed_tags=self.closed_tags[-300:], once_done=sorted(self.once_done),
                            strats=[dict(id=t["id"], name=t["name"], window=t["window"], move=t["move"] * 100,
                                         mode=t["mode"], order=t["order"], total=t["total"], max_pos=t["max_pos"],
                                         dir=Bot.dir_text(t), sign=Bot.sign_text(t), rules=Bot.rule_lines(t))
@@ -316,6 +320,8 @@ class Bot:
         extra = []
         if st.get("only_always"):
             extra.append("주식·상품만")
+        if st.get("once"):
+            extra.append("1회성")
         if abs(st["tp_net"] - CFG["tp_net"]) > 1e-9 or abs(st["sl"] - CFG["sl"]) > 1e-9:
             extra.append(f"익절 {st['tp_net'] * 100:g}% · 손절 {st['sl'] * 100:g}%")
         tail = f" ({', '.join(extra)})" if extra else ""
@@ -581,6 +587,8 @@ class Bot:
             return
         taken = set(positions)
         for st in STRATS:
+            if st["once"] and st["id"] in self.once_done:
+                continue
             held = sum(1 for s, sid in self.owner.items() if sid == st["id"] and s in positions)
             slots = st["max_pos"] - held
             cands = []
@@ -601,6 +609,10 @@ class Bot:
                 if side:
                     cands.append((abs(chg), s, side, chg))
             cands.sort(reverse=True)
+            if st["once"] and self.universe:
+                self.once_done.add(st["id"])
+                self.save_state()
+                log.info("전략 %s 1회 실행: 조건 충족 %d개 → 진입 시도 %d개. 이후 새 진입 없음, 보유분만 관리", st["id"], len(cands), min(len(cands), max(0, slots)))
             for _, s, side, chg in cands[:max(0, slots)]:
                 taken.add(s)
                 try:
