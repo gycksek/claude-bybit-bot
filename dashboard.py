@@ -127,6 +127,16 @@ def fetch_live():
                 sl=p.get("stopLoss") or "", opened=int(p.get("createdTime") or p.get("updatedTime") or 0)))
     except Exception as e:
         errors.append(f"포지션 조회 실패: {e}")
+    try:  # 익절은 지정가 reduce-only 주문으로 걸려 있으므로 미체결 주문에서 익절가를 가져온다
+        tp_by = {}
+        for o in session.get_open_orders(category=CAT, settleCoin="USDT", limit=50)["result"]["list"]:
+            if o.get("reduceOnly") and o.get("orderType") == "Limit":
+                tp_by[o["symbol"]] = o["price"]
+        for p in positions:
+            if not p["tp"]:
+                p["tp"] = tp_by.get(p["symbol"], "")
+    except Exception as e:
+        errors.append(f"익절 주문 조회 실패: {e}")
 
     closed = []
     try:

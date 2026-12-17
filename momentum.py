@@ -6,7 +6,7 @@
     B  1분   ±1.5%  역추세 : 오르면 숏, 내리면 롱
     C  24시간 ±10%  역추세 : 오르면 숏, 내리면 롱 (같은 신호로 연속 재진입 안 함, 신호가 꺼졌다 다시 켜져야 재진입)
     D  30초  ±0.5%  추세   : 오르면 롱, 내리면 숏
-- 청산: 거래소 TP/SL (익절 = 순익 TP_NET_PCT + 왕복 수수료, 손절 = SL_PCT) + 봇이 매 틱 직접 감시
+- 청산: 익절 = 지정가 reduce-only 주문 (순익 TP_NET_PCT + 진입 테이커 + 청산 메이커 수수료), 손절 = 거래소 스탑(SL_PCT), 봇이 매 틱 직접 감시
 - 안전: 일일 실현손실 한도(전체 합산), 서버 재시작 시 거래소 포지션 기준으로 복구
 """
 import json
@@ -48,6 +48,7 @@ CFG = dict(
     tp_net=envf("TP_NET_PCT", 0.3) / 100,          # 수수료 차감 후 순익절
     sl=envf("SL_PCT", 1.0) / 100,
     taker_fee=envf("TAKER_FEE_PCT", 0.055) / 100,
+    maker_fee=envf("MAKER_FEE_PCT", 0.02) / 100,        # 지정가 익절 체결 수수료
     max_hold_sec=int(envf("MAX_HOLD_MIN", 0) * 60),      # 0 = 제한 없음
     cooldown_sec=int(envf("COOLDOWN_MIN", 0) * 60),      # 0 = 바로 재진입
     max_daily_loss=envf("MAX_DAILY_LOSS_USDT", 50),
@@ -57,7 +58,8 @@ CFG = dict(
     allow_long=env_bool("ALLOW_LONG", True),
     allow_short=env_bool("ALLOW_SHORT", True),
 )
-CFG["tp_gross"] = CFG["tp_net"] + 2 * CFG["taker_fee"]
+CFG["tp_gross"] = CFG["tp_net"] + CFG["taker_fee"] + CFG["maker_fee"]   # 진입 시장가 + 익절 지정가
+CFG["tp_overshoot"] = 0.002   # 지정가 익절이 걸려 있는데 가격이 익절가를 이만큼 더 지나쳐도 안 팔렸으면 시장가 정리
 CFG["max_pos"] = max(1, int(CFG["total_usdt"] // CFG["order_usdt"]))
 STATE_FILE = "momentum_state.json"
 
@@ -229,6 +231,27 @@ class Bot:
                                         opened=int(p.get("createdTime") or p.get("updatedTime") or 0) / 1000)
         return out
 
+    def tp_orders(self):
+        """symbol -> {id, price, qty}: 걸려 있는 reduce-only 지정가(익절) 주문."""
+        if CFG["dry_run"]:
+            return {}
+        out, cursor = {}, ""
+        for _ in range(5):
+            r = session.get_open_orders(category=CAT, settleCoin="USDT", limit=50, cursor=cursor)["result"]
+            for o in r["list"]:
+                if o.get("reduceOnly") and o.get("orderType") == "Limit":
+                    out[o["symbol"]] = dict(id=o["orderId"], price=float(o["price"]), qty=o["qty"])
+            cursor = r.get("nextPageCursor") or ""
+            if not cursor:
+                break
+        return out
+
+    def cancel_orders(self, s):
+        try:
+            session.cancel_all_orders(category=CAT, symbol=s)
+        except Exception as e:
+            log.warning("%s 주문 취소 실패: %s", s, str(e)[:120])
+
     def daily_pnl(self):
         today = datetime.now(timezone.utc).date().isoformat()
         if CFG["dry_run"]:
@@ -287,10 +310,10 @@ class Bot:
         log.info("주문 응답: %s", r.get("retMsg"))
         self.save_state()
         time.sleep(1.5)
-        self.protect(s)
+        self.protect(s, orders={})
 
-    def protect(self, s, pos=None, px=None):
-        """거래소에 TP/SL 등록 (진입가 확정 후). 가격이 이미 익절/손절을 넘었으면 즉시 시장가 청산."""
+    def protect(self, s, pos=None, px=None, orders=None):
+        """진입가 확정 후: 손절은 거래소 스탑, 익절은 지정가 reduce-only 주문. 이미 넘었으면 즉시 시장가 청산."""
         pos = pos or self.open_positions().get(s)
         if not pos:
             log.warning("%s 포지션 조회 실패 - 다음 루프에서 재시도", s)
@@ -300,17 +323,22 @@ class Bot:
         hit = self.crossed(pos["side"], px, tp, sl) if px else None
         if hit:
             return self.close(s, pos, px, f"{hit} - 가격이 이미 목표 통과, 즉시 청산")
-        try:
-            r = session.set_trading_stop(category=CAT, symbol=s, positionIdx=0, tpslMode="Full",
-                                         takeProfit=tp, stopLoss=sl, tpTriggerBy="LastPrice", slTriggerBy="LastPrice")
-            log.info("TP/SL 등록 %s 진입 %s → 익절 %s 손절 %s (%s)", s, pos["entry"], tp, sl, r.get("retMsg"))
-        except Exception as e:
-            log.warning("%s TP/SL 등록 실패 (%s) - 손절만 등록 시도, 익절은 봇이 직접 감시", s, str(e)[:120])
+        if not pos["sl"]:
             try:
                 session.set_trading_stop(category=CAT, symbol=s, positionIdx=0, tpslMode="Full",
                                          stopLoss=sl, slTriggerBy="LastPrice")
-            except Exception as e2:
-                log.warning("%s 손절 등록도 실패 (%s) - 봇이 직접 감시", s, str(e2)[:120])
+                log.info("손절 등록 %s 진입 %s → 손절 %s", s, pos["entry"], sl)
+            except Exception as e:
+                log.warning("%s 손절 등록 실패 (%s) - 봇이 직접 감시", s, str(e)[:120])
+        orders = self.tp_orders() if orders is None else orders
+        if s not in orders:
+            try:
+                r = session.place_order(category=CAT, symbol=s, side="Sell" if pos["side"] == "Buy" else "Buy",
+                                        orderType="Limit", price=tp, qty=pos["size"], reduceOnly=True,
+                                        timeInForce="GTC", positionIdx=0)
+                log.info("익절 지정가 등록 %s 진입 %s → 익절 %s (%s)", s, pos["entry"], tp, r.get("retMsg"))
+            except Exception as e:
+                log.warning("%s 익절 지정가 등록 실패 (%s) - 봇이 직접 감시", s, str(e)[:120])
 
     def close(self, s, pos, px, reason):
         side = "Sell" if pos["side"] == "Buy" else "Buy"
@@ -325,6 +353,7 @@ class Bot:
             self.sim_pnl[today] = self.sim_pnl.get(today, 0.0) + pnl
             self.sim.pop(s, None)
         else:
+            self.cancel_orders(s)
             r = session.place_order(category=CAT, symbol=s, side=side, orderType="Market", qty=pos["size"],
                                     reduceOnly=True, positionIdx=0)
             log.info("청산 응답: %s", r.get("retMsg"))
@@ -339,6 +368,13 @@ class Bot:
         prices = self.update_prices(tick)
         now = time.time()
         positions = self.open_positions()
+        orders = self.tp_orders()
+
+        # 포지션이 없어진 종목에 남은 익절 지정가 주문은 취소
+        for s in [s for s in orders if s not in positions]:
+            log.info("%s 포지션 없음 - 남은 익절 주문 취소", s)
+            self.cancel_orders(s)
+            orders.pop(s, None)
 
         # 포지션 소유 전략 정리: 거래소 TP/SL 로 사라진 포지션은 청산 기록에 남기고, 출처 모를 포지션은 '?' 로 표시
         for s in [s for s in self.owner if s not in positions]:
@@ -365,13 +401,21 @@ class Bot:
                     self.close(s, pos, px, "익절" if (px >= float(pos["tp"])) == (pos["side"] == "Buy") else "손절")
                     continue
             else:
-                tp, sl = self.tp_sl_prices(pos["side"], pos["entry"], self.inst[s]["tick"]) if s in self.inst else (pos["tp"], pos["sl"])
-                hit = self.crossed(pos["side"], px, tp, sl) if tp and sl else None
-                if hit:
-                    self.close(s, pos, px, f"{hit}(봇 직접)")
+                if s not in self.inst:
                     continue
-                if not pos["tp"] or not pos["sl"]:
-                    self.protect(s, pos, px)
+                tp, sl = self.tp_sl_prices(pos["side"], pos["entry"], self.inst[s]["tick"])
+                hit = self.crossed(pos["side"], px, tp, sl)
+                if hit == "손절":
+                    self.close(s, pos, px, "손절(봇 직접)")
+                    continue
+                if hit == "익절":
+                    # 지정가 익절이 걸려 있으면 체결을 기다리되, 익절가를 한참 지나쳐도 안 팔렸으면 시장가로 정리
+                    over = (px / float(tp) - 1) * (1 if pos["side"] == "Buy" else -1)
+                    if s not in orders or over >= CFG["tp_overshoot"]:
+                        self.close(s, pos, px, "익절(봇 직접)")
+                        continue
+                if not pos["sl"] or s not in orders:
+                    self.protect(s, pos, px, orders)
             if CFG["max_hold_sec"] > 0 and pos["opened"] and now - pos["opened"] > CFG["max_hold_sec"]:
                 self.close(s, pos, px, "보유시간 초과")
 
@@ -415,7 +459,7 @@ class Bot:
 
     def run(self):
         log.info("시작: %s 선물(1배), DRY_RUN=%s, 종목당 %.0f / 총 %.0f USDT (최대 %d개), "
-                 "기준 ±%.1f%%/%d분, 익절 순 %.2f%% (총 %.3f%%), 손절 %.2f%%",
+                 "기준 ±%.1f%%/%d분, 익절 순 %.2f%% (지정가, 총 %.3f%%), 손절 %.2f%%",
                  "테스트넷" if CFG["testnet"] else "★실전★", CFG["dry_run"], CFG["order_usdt"],
                  CFG["total_usdt"], CFG["max_pos"], CFG["move_pct"] * 100, CFG["window_sec"] // 60,
                  CFG["tp_net"] * 100, CFG["tp_gross"] * 100, CFG["sl"] * 100)
