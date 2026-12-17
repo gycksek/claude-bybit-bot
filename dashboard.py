@@ -152,8 +152,9 @@ def fetch_live():
             for c in r["list"]:
                 entry, exit_, pnl = float(c["avgEntryPrice"]), float(c["avgExitPrice"]), float(c["closedPnl"])
                 notional = entry * float(c["qty"] or 0)
+                fee = abs(float(c.get("openFee") or 0)) + abs(float(c.get("closeFee") or 0))
                 closed.append(dict(symbol=c["symbol"], side=direction(entry, exit_, pnl), qty=c["qty"], entry=entry,
-                                   exit=exit_, pnl=pnl, pct=(pnl / notional * 100) if notional else 0,
+                                   exit=exit_, pnl=pnl, fee=fee, pct=(pnl / notional * 100) if notional else 0,
                                    t=int(c.get("updatedTime") or c.get("createdTime"))))
             cursor = r.get("nextPageCursor") or ""
             if not cursor:
@@ -174,7 +175,7 @@ def fetch_demo():
         pnl = round(random.uniform(0.05, 0.09), 3) if win else round(-random.uniform(0.18, 0.25), 3)
         entry = random.uniform(0.5, 150)
         closed.append(dict(symbol=random.choice(syms), side=random.choice(["롱", "숏"]), qty="12.3", entry=entry, sid=random.choice("ABCD"),
-                           exit=entry * (1.0041 if win else 0.99), pnl=pnl, pct=pnl / 20 * 100, t=t))
+                           exit=entry * (1.0041 if win else 0.99), pnl=pnl, fee=0.015 if win else 0.022, pct=pnl / 20 * 100, t=t))
         t += random.randint(20, 200) * 60_000
     positions = [dict(symbol="SOLUSDT", sid="A", side="롱", size="0.14", entry=142.10, mark=142.45, upl=0.049, upl_pct=0.25,
                       tp="142.683", sl="140.679", opened=now - 14 * 60_000),
@@ -219,6 +220,7 @@ def state():
             now=int(time.time() * 1000), bot="running" if DEMO else bot_status(), settings=settings(), errors=errors,
             balance=bal, positions=positions, closed=closed[-30:][::-1],
             today_pnl=sum(c["pnl"] for c in today), week_pnl=sum(c["pnl"] for c in closed),
+            today_fee=sum(c.get("fee", 0) for c in today), week_fee=sum(c.get("fee", 0) for c in closed),
             today_n=len(today), today_wins=wins,
             curve=[dict(t=c["t"], v=round(s, 4)) for c, s in zip(closed, _cumsum(c["pnl"] for c in closed))],
             log=log_tail(), version=code_version(),
@@ -250,7 +252,7 @@ h1{font-size:18px;margin:0;font-weight:600}
 .dot{width:8px;height:8px;border-radius:50%;display:inline-block}
 .status-run .dot{background:var(--good)}.status-stop .dot{background:var(--crit)}.status-unk .dot{background:var(--warn)}
 .muted{color:var(--ink2);font-size:12px;margin-left:auto}
-.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:14px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:14px}
 .tile{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:12px 14px}
 .tile .l{font-size:12px;color:var(--ink2)}.tile .v{font-size:22px;font-weight:600;margin-top:4px}
 .tile .d{font-size:12px;color:var(--ink2);margin-top:2px}
@@ -269,7 +271,7 @@ tr:last-child td{border-bottom:0}td.r,th.r{text-align:right}
 .tip{position:absolute;pointer-events:none;background:#242424;border:1px solid var(--border);border-radius:6px;padding:6px 8px;font-size:12px;display:none;white-space:nowrap}
 pre{margin:0;font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;color:var(--ink2);white-space:pre-wrap;word-break:break-all;max-height:320px;overflow:auto}
 pre .e{color:var(--down)}pre .t{color:var(--ink)}
-.two{display:grid;grid-template-columns:1fr 1fr;gap:14px}@media(max-width:860px){.two{grid-template-columns:1fr}}
+.two{display:grid;grid-template-columns:3fr 2fr;gap:14px}@media(max-width:860px){.two{grid-template-columns:1fr}}
 .scroll{overflow-x:auto}
 </style></head><body><div class="wrap">
 <header><h1>TRADEBOT 대시보드</h1><span id="status" class="chip status-unk"><span class="dot"></span><b>확인 중</b></span>
@@ -307,12 +309,13 @@ function render(s){
     tile('7일 실현손익',fmt(s.week_pnl),'',cls(s.week_pnl))+
     tile('미실현 손익',b.upl!=null?fmt(b.upl):'-','보유 중 포지션 합계',cls(b.upl||0))+
     tile('보유 포지션',`${s.positions.length} <span style="font-size:13px;color:var(--ink2)">/ ${maxPos}</span>`,'')+
-    tile('오늘 승률',wr,s.today_n?`${s.today_wins}승 ${s.today_n-s.today_wins}패`:'거래 없음');
+    tile('오늘 승률',wr,s.today_n?`${s.today_wins}승 ${s.today_n-s.today_wins}패`:'거래 없음')+
+    tile('오늘 수수료',s.today_fee!=null?'-'+fmt(s.today_fee,3).replace(/^[+-]/,''):'-','7일 '+fmt(s.week_fee||0,2).replace(/^[+-]/,'')+' USDT','down');
   $('#pos').innerHTML=s.positions.length?`<table><tr><th>전략</th><th>종목</th><th>방향</th><th class=r>수량</th><th class=r>진입가</th><th class=r>현재가</th><th class=r>미실현</th><th class=r>익절가</th><th class=r>손절가</th><th class=r>보유</th></tr>`+
     s.positions.map(p=>`<tr><td><span class="sid">${p.sid||'?'}</span></td><td><b>${p.symbol}</b></td><td><span class="side">${p.side}</span></td><td class=r>${p.size}</td><td class=r>${px(p.entry)}</td><td class=r>${px(p.mark)}</td><td class="r ${cls(p.upl)}">${fmt(p.upl,3)} (${fmt(p.upl_pct)}%)</td><td class=r>${px(p.tp)}</td><td class=r>${px(p.sl)}</td><td class=r>${p.opened?dur(s.now-p.opened):'-'}</td></tr>`).join('')+'</table>'
     :'<div class="empty">보유 포지션 없음 — 신호 대기 중</div>';
-  $('#closed').innerHTML=s.closed.length?`<table><tr><th>시각</th><th>전략</th><th>종목</th><th>방향</th><th class=r>진입</th><th class=r>청산</th><th class=r>손익</th><th class=r>손익률</th></tr>`+
-    s.closed.map(x=>`<tr><td>${tm(x.t)}</td><td><span class="sid">${x.sid||'?'}</span></td><td><b>${x.symbol}</b></td><td><span class="side">${x.side}</span></td><td class=r>${px(x.entry)}</td><td class=r>${px(x.exit)}</td><td class="r ${cls(x.pnl)}">${x.pnl>0?'▲':x.pnl<0?'▼':''} ${fmt(x.pnl,3)}</td><td class="r ${cls(x.pnl)}">${x.pct!=null?fmt(x.pct,2)+'%':'-'}</td></tr>`).join('')+'</table>'
+  $('#closed').innerHTML=s.closed.length?`<table><tr><th>시각</th><th>전략</th><th>종목</th><th>방향</th><th class=r>진입</th><th class=r>청산</th><th class=r>손익</th><th class=r>손익률</th><th class=r>수수료</th></tr>`+
+    s.closed.map(x=>`<tr><td>${tm(x.t)}</td><td><span class="sid">${x.sid||'?'}</span></td><td><b>${x.symbol}</b></td><td><span class="side">${x.side}</span></td><td class=r>${px(x.entry)}</td><td class=r>${px(x.exit)}</td><td class="r ${cls(x.pnl)}">${x.pnl>0?'▲':x.pnl<0?'▼':''} ${fmt(x.pnl,3)}</td><td class="r ${cls(x.pnl)}">${x.pct!=null?fmt(x.pct,2)+'%':'-'}</td><td class="r muted">${x.fee!=null?x.fee.toFixed(3):'-'}</td></tr>`).join('')+'</table>'
     :'<div class="empty">아직 청산된 거래 없음</div>';
   $('#log').innerHTML=s.log.map(l=>{const e=l.replace(/[<>&]/g,ch=>({'<':'&lt;','>':'&gt;','&':'&amp;'}[ch]));return /ERROR|Traceback/.test(l)?`<span class="e">${e}</span>`:/진입|청산|TP\/SL/.test(l)?`<span class="t">${e}</span>`:e}).join('\n')||'로그 없음';
   const names={A:'5분 추세',B:'1분 역추세',C:'24시간 역추세',D:'30초 추세'};
