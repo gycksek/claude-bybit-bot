@@ -18,6 +18,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from dotenv import load_dotenv
 
 load_dotenv()
+# 전략 설정은 저장소의 params.env 가 .env 보다 우선 (실행 폴더 → 저장소 클론 순서로 찾음)
+for _p in (os.path.join(os.path.dirname(os.path.abspath(__file__)), "params.env"), "/opt/bybit-bot-src/params.env"):
+    if os.path.exists(_p):
+        load_dotenv(_p, override=True)
+        break
 DEMO = "--demo" in sys.argv
 PORT = int(os.getenv("DASH_PORT", "8080"))
 if "--port" in sys.argv:

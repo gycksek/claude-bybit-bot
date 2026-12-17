@@ -26,6 +26,7 @@ bot=0; dash=0
 case " $CHANGED " in *" requirements.txt "*)
   cp requirements.txt "$APP/"; "$APP/.venv/bin/pip" install -q -r requirements.txt; bot=1; dash=1;; esac
 case " $CHANGED " in *" momentum.py "*)  cp momentum.py  "$APP/"; bot=1;;  esac
+case " $CHANGED " in *" params.env "*)   cp params.env   "$APP/"; bot=1; dash=1;; esac
 case " $CHANGED " in *" dashboard.py "*) cp dashboard.py "$APP/"; dash=1;; esac
 case " $CHANGED " in *" deploy/update.sh "*) install -m 755 deploy/update.sh /usr/local/bin/bybit-update;; esac
 

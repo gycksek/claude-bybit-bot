@@ -22,6 +22,11 @@ from dotenv import load_dotenv
 from pybit.unified_trading import HTTP
 
 load_dotenv()
+# 전략 설정은 저장소의 params.env 가 .env 보다 우선 (실행 폴더 → 저장소 클론 순서로 찾음)
+for _p in (os.path.join(os.path.dirname(os.path.abspath(__file__)), "params.env"), "/opt/bybit-bot-src/params.env"):
+    if os.path.exists(_p):
+        load_dotenv(_p, override=True)
+        break
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
     handlers=[logging.StreamHandler(),
@@ -294,6 +299,16 @@ class Bot:
             return None
 
     @staticmethod
+    def sl_stale(pos, sl, tick):
+        """거래소에 손절이 없거나, 설정이 바뀌어 현재 기준과 다르면 True."""
+        if not pos["sl"]:
+            return True
+        try:
+            return abs(float(pos["sl"]) - float(sl)) > float(tick) * 1.5
+        except (TypeError, ValueError):
+            return True
+
+    @staticmethod
     def crossed(side, px, tp, sl):
         """현재가가 익절/손절 가격을 이미 넘었으면 '익절'/'손절', 아니면 None."""
         tp, sl = float(tp), float(sl)
@@ -349,11 +364,11 @@ class Bot:
         hit = self.crossed(pos["side"], px, tp, sl) if px else None
         if hit:
             return self.close(s, pos, px, f"{hit} - 가격이 이미 목표 통과, 즉시 청산")
-        if not pos["sl"]:
+        if self.sl_stale(pos, sl, self.inst[s]["tick"]):
             try:
                 session.set_trading_stop(category=CAT, symbol=s, positionIdx=0, tpslMode="Full",
                                          stopLoss=sl, slTriggerBy="LastPrice")
-                log.info("손절 등록 %s 진입 %s → 손절 %s", s, pos["entry"], sl)
+                log.info("손절 등록 %s 진입 %s → 손절 %s%s", s, pos["entry"], sl, f" (기존 {pos['sl']} 갱신)" if pos["sl"] else "")
             except Exception as e:
                 log.warning("%s 손절 등록 실패 (%s) - 봇이 직접 감시", s, str(e)[:120])
         orders = self.tp_orders() if orders is None else orders
@@ -440,7 +455,7 @@ class Bot:
                     if s not in orders or over >= CFG["tp_overshoot"]:
                         self.close(s, pos, px, "익절(봇 직접)")
                         continue
-                if not pos["sl"] or s not in orders:
+                if self.sl_stale(pos, sl, self.inst[s]["tick"]) or s not in orders:
                     self.protect(s, pos, px, orders)
             if CFG["max_hold_sec"] > 0 and pos["opened"] and now - pos["opened"] > CFG["max_hold_sec"]:
                 self.close(s, pos, px, "보유시간 초과")
