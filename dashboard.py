@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from datetime import datetime, timezone, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -189,6 +190,84 @@ def fetch_demo():
 
 _cache = {"t": 0, "data": None}
 _lock = threading.Lock()
+_themes = {"t": 0, "data": [], "err": ""}
+# 주식 테마 = 미국 섹터·테마 ETF (야후 파이낸스, 15분 캐시). 등락은 최근 거래일 종가 대비.
+THEME_ETFS = [("SMH", "반도체"), ("BOTZ", "AI·로봇"), ("SKYY", "클라우드"), ("HACK", "사이버보안"), ("XLK", "기술"),
+              ("XLC", "통신·미디어"), ("ARKK", "혁신성장"), ("XBI", "바이오"), ("XLV", "헬스케어"), ("XLF", "금융"),
+              ("IBIT", "비트코인 ETF"), ("ITA", "방산"), ("XLE", "에너지"), ("URA", "우라늄"), ("TAN", "태양광"),
+              ("LIT", "배터리·리튬"), ("GLD", "금"), ("SLV", "은"), ("XLY", "소비재"), ("XLP", "필수소비재"),
+              ("XLI", "산업재"), ("XLU", "유틸리티"), ("XLRE", "부동산"), ("XLB", "소재"), ("JETS", "항공"),
+              ("KWEB", "중국 테크"), ("EWY", "한국"), ("IWM", "소형주"), ("QQQ", "나스닥100"), ("SPY", "S&P500")]
+
+
+def _yahoo_change(ticker):
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?range=5d&interval=1d"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        m = json.loads(r.read().decode())["chart"]["result"][0]["meta"]
+    px, prev = float(m.get("regularMarketPrice") or 0), float(m.get("chartPreviousClose") or m.get("previousClose") or 0)
+    return px, (px / prev - 1) * 100 if px and prev else None
+
+
+def themes():
+    if time.time() - _themes["t"] < 900:
+        return _themes["data"], _themes["err"]
+    from concurrent.futures import ThreadPoolExecutor
+    out, fails = [], 0
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        for (tk, name), res in zip(THEME_ETFS, ex.map(lambda t: _safe(_yahoo_change, t[0]), THEME_ETFS)):
+            if res and res[1] is not None:
+                out.append(dict(ticker=tk, name=name, px=res[0], chg=res[1]))
+            else:
+                fails += 1
+    out.sort(key=lambda x: -x["chg"])
+    if out:
+        _themes.update(t=time.time(), data=out, err="" if fails < len(THEME_ETFS) // 2 else f"주식 테마 일부 조회 실패 ({fails}개)")
+    else:
+        _themes.update(t=time.time() - 840, err="주식 테마 조회 실패 (야후 파이낸스)")
+    return _themes["data"], _themes["err"]
+
+
+def _safe(fn, *a):
+    try:
+        return fn(*a)
+    except Exception:
+        return None
+
+
+ALWAYS = {x.strip().upper() + "USDT" for x in os.getenv("ALWAYS_SYMBOLS", "").split(",") if x.strip()}
+
+
+def stock_perps():
+    """바이비트 주식·ETF·상품 선물의 24시간 등락 (봇이 실제로 거래하는 종목)."""
+    out = []
+    try:
+        for t in session.get_tickers(category=CAT)["result"]["list"]:
+            if t["symbol"] in ALWAYS:
+                out.append(dict(symbol=t["symbol"][:-4], px=float(t["lastPrice"]), chg=float(t.get("price24hPcnt") or 0) * 100,
+                                vol=float(t.get("turnover24h") or 0)))
+    except Exception:
+        pass
+    out.sort(key=lambda x: -x["chg"])
+    return out
+    try:
+        req = urllib.request.Request("https://api.coingecko.com/api/v3/coins/categories?order=market_cap_desc",
+                                     headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            rows = json.loads(r.read().decode())
+        out = []
+        for c in rows:
+            chg, cap = c.get("market_cap_change_24h"), float(c.get("market_cap") or 0)
+            if chg is None or cap < 5e8:          # 시총 5억 달러 미만 카테고리는 잡음이라 제외
+                continue
+            ids = c.get("top_3_coins_id") or [u.rsplit("/", 1)[-1].split(".")[0] for u in (c.get("top_3_coins") or [])]
+            out.append(dict(name=c.get("name", ""), chg=float(chg), cap=cap, vol=float(c.get("volume_24h") or 0),
+                            coins=[i.replace("-", " ").title() for i in ids][:3]))
+        out.sort(key=lambda x: -x["chg"])
+        _themes.update(t=time.time(), data=out, err="")
+    except Exception as e:
+        _themes.update(t=time.time() - 540, err=f"테마 조회 실패: {str(e)[:80]}")   # 1분 뒤 재시도
+    return _themes["data"], _themes["err"]
 
 
 def state():
@@ -199,6 +278,18 @@ def state():
         now = datetime.now(timezone.utc)
         day0 = int(now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000)
         bs = bot_state()
+        if DEMO:
+            th, th_err = [dict(ticker=t, name=n, px=100.0, chg=c) for t, n, c in [
+                ("SMH", "반도체", 3.1), ("BOTZ", "AI·로봇", 2.4), ("URA", "우라늄", 1.9), ("XLK", "기술", 1.2), ("ITA", "방산", 0.8),
+                ("QQQ", "나스닥100", 0.7), ("SPY", "S&P500", 0.3), ("GLD", "금", -0.2), ("XBI", "바이오", -0.9), ("XLE", "에너지", -1.4),
+                ("TAN", "태양광", -2.2), ("KWEB", "중국 테크", -2.8)]], ""
+            sp = [dict(symbol=k, px=p, chg=c, vol=1e8) for k, p, c in [("NVDA", 184.2, 4.1), ("MU", 251.0, 3.6), ("SKHYNIX", 610.5, 2.9),
+                  ("TSLA", 455.3, 1.2), ("SOXL", 48.7, 9.3), ("XAU", 4310.0, -0.3), ("SOXS", 5.1, -8.8)]]
+        else:
+            th, th_err = themes()
+            if th_err:
+                errors.append(th_err)
+            sp = stock_perps()
         if DEMO:
             bs["strats"] = [dict(id="A", name="5분 추세", window=300, move=2.0, mode="trend", max_pos=3),
                             dict(id="B", name="1분 역추세", window=60, move=1.5, mode="revert", max_pos=3),
@@ -218,7 +309,7 @@ def state():
             if c["t"] >= day0:
                 d["today"] += c["pnl"]; d["today_n"] += 1
         data = dict(
-            strats=bs["strats"], by_strat=by, held_by={k: sum(1 for p in positions if p.get("sid") == k) for k in set(by) | {t["id"] for t in bs["strats"]}},
+            themes=th, stock_perps=sp, strats=bs["strats"], by_strat=by, held_by={k: sum(1 for p in positions if p.get("sid") == k) for k in set(by) | {t["id"] for t in bs["strats"]}},
             now=int(time.time() * 1000), page_rev=PAGE_REV, bot="running" if DEMO else bot_status(), settings=settings(), errors=errors,
             balance=bal, positions=positions, closed=closed[-30:][::-1],
             today_pnl=sum(c["pnl"] for c in today), week_pnl=sum(c["pnl"] for c in closed),
@@ -267,6 +358,8 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
 th{font-size:12px;color:var(--ink2);font-weight:500;text-align:left;padding:6px 8px;border-bottom:1px solid var(--grid);white-space:nowrap}
 td{padding:7px 8px;border-bottom:1px solid var(--grid);white-space:nowrap}
 tr:last-child td{border-bottom:0}td.r,th.r{text-align:right}
+.themes3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:18px}@media(max-width:860px){.themes3{grid-template-columns:1fr}}
+.sub{font-size:12px;color:var(--ink2);margin:2px 0 4px}
 .sid{display:inline-block;min-width:20px;text-align:center;padding:1px 6px;border-radius:6px;background:rgba(51,140,237,.18);color:#8fc1f5;font-weight:600;font-size:12px}
 .side{display:inline-block;padding:1px 7px;border-radius:4px;font-size:12px;border:1px solid var(--border)}
 .empty{color:var(--ink2);padding:14px 8px;font-size:13px}
@@ -283,6 +376,7 @@ pre .e{color:var(--down)}pre .t{color:var(--ink)}
 <div id="errors"></div>
 <div class="tiles" id="tiles"></div>
 <div class="card"><h2>최근 7일 누적 실현손익 (USDT)</h2><div style="position:relative"><svg id="chart"></svg><div id="tip" class="tip"></div></div></div>
+<div class="card"><h2>오늘의 주식 테마 <span class="muted" style="font-weight:400;font-size:12px">· 미국 섹터·테마 ETF 최근 거래일 등락 (야후 파이낸스) · 오른쪽은 바이비트 주식·상품 선물 24시간 등락</span></h2><div class="scroll" id="themes"></div></div>
 <div class="card"><h2>전략별 현황</h2><div class="scroll" id="strats"></div></div>
 <div class="card"><h2>보유 포지션</h2><div class="scroll" id="pos"></div></div>
 <div class="two">
@@ -331,6 +425,15 @@ function render(s){
     ids.map(id=>{const t=(s.strats||[]).find(x=>x.id===id)||{},d=(s.by_strat||{})[id]||{n:0,wins:0,pnl:0,today:0,today_n:0};
       return `<tr><td><span class="sid">${id}</span> ${t.name||names[id]||''}</td><td class=muted>${t.window?rule(t):'-'}</td><td class=r>${(s.held_by||{})[id]||0}${t.max_pos?' / '+t.max_pos:''}</td><td class="r ${cls(d.today)}">${fmt(d.today,3)} <span class=muted>(${d.today_n}건)</span></td><td class="r ${cls(d.pnl)}">${fmt(d.pnl,3)}</td><td class=r>${d.n?Math.round(d.wins/d.n*100)+'%':'-'} <span class=muted>${d.n?d.wins+'승 '+(d.n-d.wins)+'패':''}</span></td></tr>`}).join('')+'</table>'
     :'<div class="empty">봇이 전략 정보를 아직 기록하지 않음</div>';
+  const th=s.themes||[],sp=s.stock_perps||[];
+  const trow=t=>`<tr><td><b>${t.name}</b> <span class=muted>${t.ticker}</span></td><td class="r ${cls(t.chg)}">${fmt(t.chg,2)}%</td></tr>`;
+  const srow=t=>`<tr><td><b>${t.symbol}</b></td><td class=r>${px(t.px)}</td><td class="r ${cls(t.chg)}">${fmt(t.chg,2)}%</td></tr>`;
+  const half=Math.ceil(th.length/2);
+  $('#themes').innerHTML=(th.length||sp.length)?`<div class="themes3">
+    <div><div class="sub">테마 ETF 상승 순 1~${half}</div><table><tr><th>테마</th><th class=r>등락</th></tr>${th.slice(0,half).map(trow).join('')}</table></div>
+    <div><div class="sub">테마 ETF 상승 순 ${half+1}~${th.length}</div><table><tr><th>테마</th><th class=r>등락</th></tr>${th.slice(half).map(trow).join('')}</table></div>
+    <div><div class="sub">바이비트 주식·상품 선물 24h</div><table><tr><th>종목</th><th class=r>현재가</th><th class=r>24h</th></tr>${sp.map(srow).join('')||'<tr><td colspan=3 class=muted>없음</td></tr>'}</table></div></div>`
+    :'<div class="empty">테마 데이터를 아직 받지 못함</div>';
   chart(s.curve);
 }
 let CUR=[];
