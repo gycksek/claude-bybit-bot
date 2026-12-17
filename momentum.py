@@ -77,7 +77,7 @@ CFG = dict(
 )
 CFG["tp_gross"] = CFG["tp_net"] + CFG["taker_fee"] + CFG["maker_fee"]   # 진입 시장가 + 익절 지정가
 CFG["tp_overshoot"] = 0.002   # 지정가 익절이 걸려 있는데 가격이 익절가를 이만큼 더 지나쳐도 안 팔렸으면 시장가 정리
-CFG["max_pos"] = max(1, int(CFG["total_usdt"] // CFG["order_usdt"]))
+CFG["max_pos"] = int(CFG["total_usdt"] // CFG["order_usdt"]) if CFG["total_usdt"] > 0 else 0   # 0 = 보유 개수 제한 없음
 STATE_FILE = "momentum_state.json"
 
 
@@ -97,7 +97,7 @@ def _strat(sid, name, window, move, mode, rearm=False, long=True, short=True, tp
     return dict(id=sid, name=name, enabled=b("ENABLED", True), long=b("LONG", long) and CFG["allow_long"],
                 short=b("SHORT", short) and CFG["allow_short"],
                 window=int(float(g("WINDOW_SEC", window))), move=float(g("MOVE_PCT", move * 100)) / 100,
-                mode=mode, rearm=rearm, order=order, total=total, max_pos=max(1, int(total // order)),
+                mode=mode, rearm=rearm, order=order, total=total, max_pos=int(total // order) if total > 0 else 0,   # 0 = 제한 없음
                 tp_net=tp_net, tp_gross=tp_net + CFG["taker_fee"] + CFG["maker_fee"], sl=sl, only_always=only_always,
                 once=b("ONCE", once), move_max=move_max, min_mcap=min_mcap)   # once: 시작 후 한 번만 진입하고 끝 (1회성 매수)
 
@@ -647,11 +647,14 @@ class Bot:
                 log.warning("일일 손실 한도 도달 (%.2f USDT) - 신규 진입 중단", pnl)
             return
         taken = set(positions)
+        self.no_margin = False
         for st in STRATS:
             if st["once"] and st["id"] in self.once_done:
                 continue
+            if self.no_margin:
+                break
             held = sum(1 for s, sid in self.owner.items() if sid == st["id"] and s in positions)
-            slots = st["max_pos"] - held
+            slots = st["max_pos"] - held if st["max_pos"] else 10 ** 6   # max_pos 0 = 제한 없음
             cands = []
             for s in self.universe:
                 chg = self.change(s, st["window"])
@@ -687,6 +690,12 @@ class Bot:
                         self.owner.pop(s, None)
                         self.save_state()
                         log.warning("%s 는 이 지역에서 거래 불가 (거래소 거부) - 영구 제외 (총 %d개)", s, len(self.blocked))
+                    elif "110007" in msg or "not enough" in msg.lower() or "insufficient" in msg.lower():
+                        self.owner.pop(s, None)
+                        self.no_margin = True
+                        if int(now) % 300 < CFG["poll_sec"]:
+                            log.warning("주문 가능 잔고 부족 (%s) - 이번 틱 신규 진입 중단", s)
+                        break
                     else:
                         log.warning("%s 진입 실패: %s", s, msg[:200])
 
@@ -694,16 +703,17 @@ class Bot:
         log.info("시작: %s 선물(1배), DRY_RUN=%s, 종목당 %.0f / 총 %.0f USDT (최대 %d개), "
                  "기준 ±%.1f%%/%d분, 익절 순 %.2f%% (지정가, 총 %.3f%%), 손절 %.2f%%",
                  "테스트넷" if CFG["testnet"] else "★실전★", CFG["dry_run"], CFG["order_usdt"],
-                 CFG["total_usdt"], CFG["max_pos"], CFG["move_pct"] * 100, CFG["window_sec"] // 60,
+                 CFG["total_usdt"], CFG["max_pos"] or 999, CFG["move_pct"] * 100, CFG["window_sec"] // 60,
                  CFG["tp_net"] * 100, CFG["tp_gross"] * 100, CFG["sl"] * 100)
         log.info("감시: %s, 재진입 대기 %d분 (손절 후 %d분), 최대 스프레드 %.2f%%, 보유시간 제한 %s",
                  "전 종목" if CFG["top_n"] == 0 else f"상위 {CFG['top_n']}개", CFG["cooldown_sec"] // 60,
                  CFG["loss_cooldown_sec"] // 60, CFG["max_spread"] * 100,
                  "없음" if CFG["max_hold_sec"] == 0 else f"{CFG['max_hold_sec'] // 60}분")
         for st in STRATS:
-            log.info("전략 %s %s: %s %s%s%% → %s, 종목당 %.0f / 총 %.0f USDT (최대 %d개), 익절 %g%% 손절 %g%%%s%s%s", st["id"], st["name"],
+            log.info("전략 %s %s: %s %s%s%% → %s, 종목당 %.0f USDT (%s), 익절 %g%% 손절 %g%%%s%s%s", st["id"], st["name"],
                      "24시간" if st["window"] >= 86400 else f"{st['window']}초", self.sign_text(st), self.pct_text(st),
-                     self.dir_text(st), st["order"], st["total"], st["max_pos"], st["tp_net"] * 100, st["sl"] * 100,
+                     self.dir_text(st), st["order"], f"총 {st['total']:.0f} USDT, 최대 {st['max_pos']}개" if st["max_pos"] else "보유 개수 제한 없음",
+                     st["tp_net"] * 100, st["sl"] * 100,
                      " [주식·상품만]" if st["only_always"] else "",
                      f" [시총 {self.mcap_text(st['min_mcap'])} 이상, 주식·상품 면제]" if st["min_mcap"] else "",
                      " (신호 재점등 시 재진입)" if st["rearm"] else "")

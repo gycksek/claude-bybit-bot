@@ -465,17 +465,17 @@ const nm=o=>{const t=o.symbol.replace(/USDT$/,'');return `<b>${o.name||t}</b>`+(
 function render(s){
   const st=$('#status');st.className='chip '+(s.bot==='active'||s.bot==='running'?'status-run':s.bot==='unknown'?'status-unk':'status-stop');
   st.innerHTML=`<span class="dot"></span><b>${s.bot==='active'||s.bot==='running'?'봇 가동 중':s.bot==='unknown'?'상태 불명':'봇 중지됨'}</b>`;
-  const c=s.settings;$('#cfg').innerHTML=`전략 <b>${(s.strats||[]).length||1}개</b> · 종목당 <b>${c.ORDER_USDT}</b> / 전략별 총 <b>${c.TOTAL_USDT}</b> USDT · 익절 <b>${c.TP_NET_PCT}%</b> · 손절 <b>${c.SL_PCT}%</b>${c.DRY_RUN==='true'?' · <b>모의</b>':''}`;
+  const c=s.settings;$('#cfg').innerHTML=`전략 <b>${(s.strats||[]).length||1}개</b> · 종목당 <b>${c.ORDER_USDT}</b> USDT · 전략별 한도 <b>${+c.TOTAL_USDT>0?c.TOTAL_USDT+' USDT':'없음'}</b> · 익절 <b>${c.TP_NET_PCT}%</b> · 손절 <b>${c.SL_PCT}%</b>${c.DRY_RUN==='true'?' · <b>모의</b>':''}`;
   $('#upd').textContent='갱신 '+new Date(s.now).toLocaleTimeString('ko-KR',{hour12:false})+' · 버전 '+(s.version||'-');
   $('#errors').innerHTML=s.errors.map(e=>`<div class="err">⚠ ${e}</div>`).join('');
-  const b=s.balance,maxPos=(s.strats&&s.strats.length)?s.strats.reduce((a,t)=>a+t.max_pos,0):Math.max(1,Math.floor(+c.TOTAL_USDT/ +c.ORDER_USDT));
+  const b=s.balance,maxPos=(s.strats&&s.strats.length)?(s.strats.every(t=>t.max_pos)?s.strats.reduce((a,t)=>a+t.max_pos,0):0):(+c.TOTAL_USDT>0?Math.floor(+c.TOTAL_USDT/ +c.ORDER_USDT):0);
   const wr=s.today_n?Math.round(s.today_wins/s.today_n*100)+'%':'-';
   $('#tiles').innerHTML=
     tile('계좌 자산',b.equity!=null?money(b.equity)+' <span style="font-size:13px;color:var(--ink2)">USDT</span>':'-',b.avail!=null?'주문 가능 '+money(b.avail):'')+
     tile('오늘 실현손익',fmt(s.today_pnl),'UTC 기준 · '+s.today_n+'건',cls(s.today_pnl))+
     tile('7일 실현손익',fmt(s.week_pnl),'',cls(s.week_pnl))+
     tile('미실현 손익',b.upl!=null?fmt(b.upl):'-','보유 중 포지션 합계',cls(b.upl||0))+
-    tile('보유 포지션',`${s.positions.length} <span style="font-size:13px;color:var(--ink2)">/ ${maxPos}</span>`,'')+
+    tile('보유 포지션',`${s.positions.length}${maxPos?` <span style="font-size:13px;color:var(--ink2)">/ ${maxPos}</span>`:''}`,maxPos?'':'개수 제한 없음')+
     tile('오늘 승률',wr,s.today_n?`${s.today_wins}승 ${s.today_n-s.today_wins}패`:'거래 없음')+
     tile('오늘 수수료',s.today_fee!=null?'-'+fmt(s.today_fee,3).replace(/^[+-]/,''):'-','7일 '+fmt(s.week_fee||0,2).replace(/^[+-]/,'')+' USDT','down');
   $('#pos').innerHTML=s.positions.length?`<table><tr><th>전략</th><th>종목</th><th>방향</th><th class=r>수량</th><th class=r>진입가</th><th class=r>현재가</th><th class=r>미실현</th><th class=r>익절가</th><th class=r>손절가</th><th class=r>보유</th></tr>`+
