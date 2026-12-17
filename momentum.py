@@ -103,7 +103,8 @@ class Bot:
         self.closed_tags = []       # 청산 기록 [{s, sid, t}] - 대시보드에서 전략별 손익 집계용
         self.unknown_warned = set()
         self.cooldown = {}          # symbol -> 재진입 가능 시각
-        self.skip = set()           # 최소수량 미달 등으로 제외한 심볼
+        self.skip = set()           # 최소수량 미달 등으로 제외한 심볼 (1시간마다 초기화)
+        self.blocked = set()        # 거래소가 거부한 심볼 (지역 제한 등, 영구 제외)
         self.sim = {}               # DRY_RUN 가상 포지션 symbol -> dict
         self.sim_pnl = {}           # DRY_RUN 일별 손익 {date: pnl}
         self.universe_at = 0
@@ -117,6 +118,7 @@ class Bot:
             self.cooldown = st.get("cooldown", {})
             self.sim = st.get("sim", {})
             self.sim_pnl = st.get("sim_pnl", {})
+            self.blocked = set(st.get("blocked", []))
             self.owner = st.get("owner", {})
             self.disarmed = st.get("disarmed", {})
             self.closed_tags = st.get("closed_tags", [])
@@ -125,7 +127,7 @@ class Bot:
     def save_state(self):
         tmp = STATE_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(dict(cooldown=self.cooldown, sim=self.sim, sim_pnl=self.sim_pnl, owner=self.owner,
+            json.dump(dict(cooldown=self.cooldown, sim=self.sim, sim_pnl=self.sim_pnl, owner=self.owner, blocked=sorted(self.blocked),
                            disarmed=self.disarmed, closed_tags=self.closed_tags[-300:],
                            strats=[dict(id=t["id"], name=t["name"], window=t["window"], move=t["move"] * 100,
                                         mode=t["mode"], order=t["order"], total=t["total"], max_pos=t["max_pos"])
@@ -389,7 +391,7 @@ class Bot:
                 key = f"{st['id']}:{s}"
                 if st["rearm"] and key in self.disarmed and (chg is None or abs(chg) < st["move"]):
                     self.disarmed.pop(key, None)       # 신호가 꺼짐 → 다음 신호부터 재진입 허용
-                if slots <= 0 or s in taken or s in self.skip or self.cooldown.get(s, 0) > now:
+                if slots <= 0 or s in taken or s in self.skip or s in self.blocked or self.cooldown.get(s, 0) > now:
                     continue
                 if st["rearm"] and key in self.disarmed:
                     continue
@@ -399,7 +401,17 @@ class Bot:
             cands.sort(reverse=True)
             for _, s, side, chg in cands[:max(0, slots)]:
                 taken.add(s)
-                self.enter(s, side, prices[s], f"{st['name']} {chg:+.2%}", st)
+                try:
+                    self.enter(s, side, prices[s], f"{st['name']} {chg:+.2%}", st)
+                except Exception as e:
+                    msg = str(e)
+                    if "110132" in msg or "region" in msg.lower():
+                        self.blocked.add(s)
+                        self.owner.pop(s, None)
+                        self.save_state()
+                        log.warning("%s 는 이 지역에서 거래 불가 (거래소 거부) - 영구 제외 (총 %d개)", s, len(self.blocked))
+                    else:
+                        log.warning("%s 진입 실패: %s", s, msg[:200])
 
     def run(self):
         log.info("시작: %s 선물(1배), DRY_RUN=%s, 종목당 %.0f / 총 %.0f USDT (최대 %d개), "
