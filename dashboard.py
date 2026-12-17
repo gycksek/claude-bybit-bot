@@ -243,6 +243,46 @@ STOCK_NAMES = {"TSLA": "테슬라", "NVDA": "엔비디아", "AAPL": "애플", "M
                "SOXL": "반도체 3배 ETF", "SOXS": "반도체 인버스 3배 ETF", "TQQQ": "나스닥 3배 ETF", "KORU": "한국 3배 ETF",
                "XAU": "금", "XAG": "은", "CL": "원유(WTI)"}
 STOCK_MIN_CHG = 3.0   # 이 이상 오른 종목만 표시
+_names = {"t": 0, "data": {}}
+COIN_ALIASES = dict(x.strip().upper().split(":", 1) for x in os.getenv("SYMBOL_ALIASES", "").split(",") if ":" in x)
+
+
+def coin_names():
+    """코인 티커 → 이름 (CoinGecko 시총 상위 750개, 1시간 캐시)."""
+    if time.time() - _names["t"] < 3600:
+        return _names["data"]
+    out = {}
+    try:
+        for page in (1, 2, 3):
+            url = ("https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc"
+                   f"&per_page=250&page={page}&sparkline=false")
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                rows = json.loads(r.read().decode())
+            for c in rows:
+                sym = str(c.get("symbol") or "").upper()
+                if sym and sym not in out:          # 시총 큰 쪽 우선
+                    out[sym] = str(c.get("name") or sym)
+            if len(rows) < 250:
+                break
+            time.sleep(1.2)
+        _names.update(t=time.time(), data=out)
+    except Exception:
+        _names["t"] = time.time() - 3000           # 10분 뒤 재시도
+    return _names["data"] or out
+
+
+def display_name(symbol, names):
+    """심볼 → 표시 이름. 주식·상품은 한국어, 코인은 CoinGecko 이름, 모르면 티커."""
+    import re
+    base = symbol[:-4] if symbol.endswith("USDT") else symbol
+    if base in STOCK_NAMES:
+        return STOCK_NAMES[base]
+    base = COIN_ALIASES.get(base, base)
+    for cand in (base, re.sub(r"^\d+", "", base), re.sub(r"\d+$", "", base)):
+        if cand in names:
+            return names[cand]
+    return base
 
 
 def stock_perps():
@@ -288,6 +328,11 @@ def state():
         now = datetime.now(timezone.utc)
         day0 = int(now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000)
         bs = bot_state()
+        names = {} if DEMO else coin_names()
+        for p in positions:
+            p["name"] = display_name(p["symbol"], names)
+        for c in closed:
+            c["name"] = display_name(c["symbol"], names)
         if DEMO:
             th, th_err = [dict(ticker=t, name=n, px=100.0, chg=c) for t, n, c in [
                 ("SMH", "반도체", 3.1), ("BOTZ", "AI·로봇", 2.4), ("URA", "우라늄", 1.9), ("XLK", "기술", 1.2), ("ITA", "방산", 0.8),
@@ -421,10 +466,10 @@ function render(s){
     tile('오늘 승률',wr,s.today_n?`${s.today_wins}승 ${s.today_n-s.today_wins}패`:'거래 없음')+
     tile('오늘 수수료',s.today_fee!=null?'-'+fmt(s.today_fee,3).replace(/^[+-]/,''):'-','7일 '+fmt(s.week_fee||0,2).replace(/^[+-]/,'')+' USDT','down');
   $('#pos').innerHTML=s.positions.length?`<table><tr><th>전략</th><th>종목</th><th>방향</th><th class=r>수량</th><th class=r>진입가</th><th class=r>현재가</th><th class=r>미실현</th><th class=r>익절가</th><th class=r>손절가</th><th class=r>보유</th></tr>`+
-    s.positions.map(p=>`<tr><td><span class="sid">${p.sid||'?'}</span></td><td><b>${p.symbol}</b></td><td><span class="side">${p.side}</span></td><td class=r>${p.size}</td><td class=r>${px(p.entry)}</td><td class=r>${px(p.mark)}</td><td class="r ${cls(p.upl)}">${fmt(p.upl,3)} (${fmt(p.upl_pct)}%)</td><td class=r>${px(p.tp)}</td><td class=r>${px(p.sl)}</td><td class=r>${p.opened?dur(s.now-p.opened):'-'}</td></tr>`).join('')+'</table>'
+    s.positions.map(p=>`<tr><td><span class="sid">${p.sid||'?'}</span></td><td><b>${p.name||p.symbol}</b> <span class=muted>${p.symbol.replace(/USDT$/,'')}</span></td><td><span class="side">${p.side}</span></td><td class=r>${p.size}</td><td class=r>${px(p.entry)}</td><td class=r>${px(p.mark)}</td><td class="r ${cls(p.upl)}">${fmt(p.upl,3)} (${fmt(p.upl_pct)}%)</td><td class=r>${px(p.tp)}</td><td class=r>${px(p.sl)}</td><td class=r>${p.opened?dur(s.now-p.opened):'-'}</td></tr>`).join('')+'</table>'
     :'<div class="empty">보유 포지션 없음 — 신호 대기 중</div>';
   $('#closed').innerHTML=s.closed.length?`<table><tr><th>시각</th><th>전략</th><th>종목</th><th>방향</th><th class=r>진입</th><th class=r>청산</th><th class=r>손익</th><th class=r>손익률</th><th class=r>수수료</th></tr>`+
-    s.closed.map(x=>`<tr><td>${tm(x.t)}</td><td><span class="sid">${x.sid||'?'}</span></td><td><b>${x.symbol}</b></td><td><span class="side">${x.side}</span></td><td class=r>${px(x.entry)}</td><td class=r>${px(x.exit)}</td><td class="r ${cls(x.pnl)}">${x.pnl>0?'▲':x.pnl<0?'▼':''} ${fmt(x.pnl,3)}</td><td class="r ${cls(x.pnl)}">${x.pct!=null?fmt(x.pct,2)+'%':'-'}</td><td class="r muted">${x.fee!=null?x.fee.toFixed(3):'-'}</td></tr>`).join('')+'</table>'
+    s.closed.map(x=>`<tr><td>${tm(x.t)}</td><td><span class="sid">${x.sid||'?'}</span></td><td><b>${x.name||x.symbol}</b> <span class=muted>${x.symbol.replace(/USDT$/,'')}</span></td><td><span class="side">${x.side}</span></td><td class=r>${px(x.entry)}</td><td class=r>${px(x.exit)}</td><td class="r ${cls(x.pnl)}">${x.pnl>0?'▲':x.pnl<0?'▼':''} ${fmt(x.pnl,3)}</td><td class="r ${cls(x.pnl)}">${x.pct!=null?fmt(x.pct,2)+'%':'-'}</td><td class="r muted">${x.fee!=null?x.fee.toFixed(3):'-'}</td></tr>`).join('')+'</table>'
     :'<div class="empty">아직 청산된 거래 없음</div>';
   $('#log').innerHTML=s.log.map(l=>{const e=l.replace(/[<>&]/g,ch=>({'<':'&lt;','>':'&gt;','&':'&amp;'}[ch]));return /ERROR|Traceback/.test(l)?`<span class="e">${e}</span>`:/진입|청산|TP\/SL/.test(l)?`<span class="t">${e}</span>`:e}).join('\n')||'로그 없음';
   const names={A:'5분 추세',B:'1분 역추세',C:'24시간 역추세',D:'30초 추세'};
