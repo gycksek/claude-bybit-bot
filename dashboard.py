@@ -217,7 +217,7 @@ def state():
                 d["today"] += c["pnl"]; d["today_n"] += 1
         data = dict(
             strats=bs["strats"], by_strat=by, held_by={k: sum(1 for p in positions if p.get("sid") == k) for k in set(by) | {t["id"] for t in bs["strats"]}},
-            now=int(time.time() * 1000), bot="running" if DEMO else bot_status(), settings=settings(), errors=errors,
+            now=int(time.time() * 1000), page_rev=PAGE_REV, bot="running" if DEMO else bot_status(), settings=settings(), errors=errors,
             balance=bal, positions=positions, closed=closed[-30:][::-1],
             today_pnl=sum(c["pnl"] for c in today), week_pnl=sum(c["pnl"] for c in closed),
             today_fee=sum(c.get("fee", 0) for c in today), week_fee=sum(c.get("fee", 0) for c in closed),
@@ -235,6 +235,8 @@ def _cumsum(it):
         s += x
         yield s
 
+
+PAGE_REV = str(int(time.time()))   # 대시보드 프로세스가 재시작될 때마다 바뀜 → 열려 있는 페이지가 스스로 새로고침
 
 # ---------------- HTML ----------------
 HTML = r"""<!doctype html>
@@ -286,6 +288,7 @@ pre .e{color:var(--down)}pre .t{color:var(--ink)}
 <div class="card"><h2>봇 로그</h2><pre id="log"></pre></div>
 </div>
 </div>
+<script>const PAGE_REV="__PAGE_REV__";</script>
 <script>
 const $=s=>document.querySelector(s);
 const fmt=(v,d=2)=>(v>=0?'+':'')+v.toFixed(d);
@@ -348,7 +351,7 @@ function chart(pts){CUR=pts;const svg=$('#chart'),W=svg.clientWidth||900,H=200,L
   const x=svg._X(best.t),y=svg._Y(best.v);$('#xh').setAttribute('x1',x);$('#xh').setAttribute('x2',x);$('#xh').style.display='';const hp=$('#hp');hp.setAttribute('cx',x);hp.setAttribute('cy',y);hp.style.display='';
   tip.style.display='block';tip.innerHTML=`${tm(best.t)}<br><b>${fmt(best.v)} USDT</b>`;const px_=x*r.width/svg._W;tip.style.left=(px_>r.width-140?px_-150:px_+12)+'px';tip.style.top=(y*r.height/200-58)+'px'});
   svg.addEventListener('mouseleave',()=>{tip.style.display='none';$('#xh')&&($('#xh').style.display='none');$('#hp')&&($('#hp').style.display='none')})})();
-async function tick(){try{const r=await fetch('/api/state',{cache:'no-store'});if(r.status===401){location.reload();return}render(await r.json())}catch(e){$('#errors').innerHTML='<div class="err">⚠ 대시보드 서버에 연결할 수 없습니다</div>'}}
+async function tick(){try{const r=await fetch('/api/state',{cache:'no-store'});if(r.status===401){location.reload();return}const s=await r.json();if(s.page_rev&&s.page_rev!==PAGE_REV){location.reload();return}render(s)}catch(e){$('#errors').innerHTML='<div class="err">⚠ 대시보드 서버에 연결할 수 없습니다</div>'}}
 tick();setInterval(tick,10000);window.addEventListener('resize',()=>chart(CUR));
 </script></body></html>"""
 
@@ -378,7 +381,7 @@ class H(BaseHTTPRequestHandler):
             body = json.dumps(state(), ensure_ascii=False).encode()
             ctype = "application/json; charset=utf-8"
         elif self.path == "/" or self.path.startswith("/?"):
-            body, ctype = HTML.encode(), "text/html; charset=utf-8"
+            body, ctype = HTML.replace("__PAGE_REV__", PAGE_REV).encode(), "text/html; charset=utf-8"
         else:
             self.send_response(404)
             self.end_headers()
