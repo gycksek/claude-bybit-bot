@@ -78,16 +78,21 @@ CFG["max_pos"] = max(1, int(CFG["total_usdt"] // CFG["order_usdt"]))
 STATE_FILE = "momentum_state.json"
 
 
-def _strat(sid, name, window, move, mode, rearm=False, long=True, short=True):
-    """전략 설정. .env 의 STRAT_<ID>_ENABLED / _LONG / _SHORT / _ORDER_USDT / _TOTAL_USDT / _MOVE_PCT / _WINDOW_SEC 로 개별 조정 가능."""
+def _strat(sid, name, window, move, mode, rearm=False, long=True, short=True, tp_net=None, sl=None,
+           order=None, total=None, only_always=False):
+    """전략 설정. params.env 의 STRAT_<ID>_ENABLED / _LONG / _SHORT / _ORDER_USDT / _TOTAL_USDT / _MOVE_PCT / _WINDOW_SEC
+    / _TP_NET_PCT / _SL_PCT 로 개별 조정 가능. only_always = 주식·상품(ALWAYS_SYMBOLS)만 대상."""
     g = lambda k, d: os.getenv(f"STRAT_{sid}_{k}", d)
     b = lambda k, d: str(g(k, d)).strip().lower() in ("1", "true", "yes")
-    order = float(g("ORDER_USDT", CFG["order_usdt"]))
-    total = float(g("TOTAL_USDT", CFG["total_usdt"]))
+    order = float(g("ORDER_USDT", order if order is not None else CFG["order_usdt"]))
+    total = float(g("TOTAL_USDT", total if total is not None else CFG["total_usdt"]))
+    tp_net = float(g("TP_NET_PCT", (tp_net if tp_net is not None else CFG["tp_net"]) * 100)) / 100
+    sl = float(g("SL_PCT", (sl if sl is not None else CFG["sl"]) * 100)) / 100
     return dict(id=sid, name=name, enabled=b("ENABLED", True), long=b("LONG", long) and CFG["allow_long"],
                 short=b("SHORT", short) and CFG["allow_short"],
                 window=int(float(g("WINDOW_SEC", window))), move=float(g("MOVE_PCT", move * 100)) / 100,
-                mode=mode, rearm=rearm, order=order, total=total, max_pos=max(1, int(total // order)))
+                mode=mode, rearm=rearm, order=order, total=total, max_pos=max(1, int(total // order)),
+                tp_net=tp_net, tp_gross=tp_net + CFG["taker_fee"] + CFG["maker_fee"], sl=sl, only_always=only_always)
 
 
 # mode: trend = 오르면 롱/내리면 숏, revert = 오르면 숏/내리면 롱. window 86400 은 거래소 24시간 변동률 사용
@@ -96,7 +101,10 @@ STRATS = [st for st in [
     _strat("B", "1분 역추세", 60, 0.015, "revert"),
     _strat("C", "24시간 역추세", 86400, 0.10, "revert", rearm=True, short=False),   # 10% 하락 → 롱만
     _strat("D", "30초 추세", 30, 0.005, "trend", short=False),                       # 0.5% 상승 → 롱만
+    _strat("E", "주식 24h 급등", 86400, 0.03, "trend", rearm=True, short=False,       # 주식·상품 선물 24h +3% → 롱
+           tp_net=0.02, sl=0.03, order=20, total=600, only_always=True),
 ] if st["enabled"]]
+STRAT_BY_ID = {st["id"]: st for st in STRATS}
 MAX_WINDOW = max([st["window"] for st in STRATS if st["window"] < 86400] + [CFG["window_sec"]])
 CAT = "linear"
 
@@ -305,7 +313,13 @@ class Bot:
         up_on = st["long"] if st["mode"] == "trend" else st["short"]
         down_on = st["short"] if st["mode"] == "trend" else st["long"]
         pct = f"{st['move'] * 100:.2f}".rstrip("0").rstrip(".")
-        return ([f"+{pct}% → {up}"] if up_on else []) + ([f"-{pct}% → {down}"] if down_on else [])
+        extra = []
+        if st.get("only_always"):
+            extra.append("주식·상품만")
+        if abs(st["tp_net"] - CFG["tp_net"]) > 1e-9 or abs(st["sl"] - CFG["sl"]) > 1e-9:
+            extra.append(f"익절 {st['tp_net'] * 100:g}% · 손절 {st['sl'] * 100:g}%")
+        tail = f" ({', '.join(extra)})" if extra else ""
+        return ([f"+{pct}% → {up}{tail}"] if up_on else []) + ([f"-{pct}% → {down}{tail}"] if down_on else [])
 
     @staticmethod
     def dir_text(st):
@@ -407,11 +421,14 @@ class Bot:
             return "익절" if px >= tp else "손절" if px <= sl else None
         return "익절" if px <= tp else "손절" if px >= sl else None
 
-    def tp_sl_prices(self, side, entry, tick):
+    def tp_sl_prices(self, side, entry, tick, sid=None):
+        """익절·손절 가격. 전략(sid)에 개별 설정이 있으면 그 값, 없으면 공통값."""
+        st = STRAT_BY_ID.get(sid or "")
+        tp_gross, sl_pct = (st["tp_gross"], st["sl"]) if st else (CFG["tp_gross"], CFG["sl"])
         if side == "Buy":
-            tp, sl = entry * (1 + CFG["tp_gross"]), entry * (1 - CFG["sl"])
+            tp, sl = entry * (1 + tp_gross), entry * (1 - sl_pct)
         else:
-            tp, sl = entry * (1 - CFG["tp_gross"]), entry * (1 + CFG["sl"])
+            tp, sl = entry * (1 - tp_gross), entry * (1 + sl_pct)
         return q(tp, tick), q(sl, tick)
 
     def enter(self, s, side, px, reason, st=None):
@@ -429,7 +446,7 @@ class Bot:
         if st["rearm"]:
             self.disarmed[f"{st['id']}:{s}"] = True
         if CFG["dry_run"]:
-            tp, sl = self.tp_sl_prices(side, px, inst["tick"])
+            tp, sl = self.tp_sl_prices(side, px, inst["tick"], st["id"])
             self.sim[s] = dict(side=side, size=qty, entry=px, tp=tp, sl=sl, opened=time.time())
             self.save_state()
             return
@@ -450,7 +467,7 @@ class Bot:
         if not pos:
             log.warning("%s 포지션 조회 실패 - 다음 루프에서 재시도", s)
             return
-        tp, sl = self.tp_sl_prices(pos["side"], pos["entry"], self.inst[s]["tick"])
+        tp, sl = self.tp_sl_prices(pos["side"], pos["entry"], self.inst[s]["tick"], self.owner.get(s))
         px = px or self.last_price(s)
         hit = self.crossed(pos["side"], px, tp, sl) if px else None
         if hit:
@@ -540,7 +557,7 @@ class Bot:
             else:
                 if s not in self.inst:
                     continue
-                tp, sl = self.tp_sl_prices(pos["side"], pos["entry"], self.inst[s]["tick"])
+                tp, sl = self.tp_sl_prices(pos["side"], pos["entry"], self.inst[s]["tick"], self.owner.get(s))
                 hit = self.crossed(pos["side"], px, tp, sl)
                 if hit == "손절":
                     self.close(s, pos, px, "손절(봇 직접)")
@@ -576,6 +593,8 @@ class Bot:
                     continue
                 if st["rearm"] and key in self.disarmed:
                     continue
+                if st["only_always"] and s not in CFG["always"]:
+                    continue
                 side = self.signal(st, chg)
                 if side and self.spread.get(s, 0.0) > CFG["max_spread"]:
                     continue   # 호가가 얇은 종목은 미끄러짐이 커서 건너뜀
@@ -607,10 +626,10 @@ class Bot:
                  CFG["loss_cooldown_sec"] // 60, CFG["max_spread"] * 100,
                  "없음" if CFG["max_hold_sec"] == 0 else f"{CFG['max_hold_sec'] // 60}분")
         for st in STRATS:
-            log.info("전략 %s %s: %s %s%.2f%% → %s, 종목당 %.0f / 총 %.0f USDT (최대 %d개)%s", st["id"], st["name"],
+            log.info("전략 %s %s: %s %s%.2f%% → %s, 종목당 %.0f / 총 %.0f USDT (최대 %d개), 익절 %g%% 손절 %g%%%s%s", st["id"], st["name"],
                      "24시간" if st["window"] >= 86400 else f"{st['window']}초", self.sign_text(st), st["move"] * 100,
-                     self.dir_text(st),
-                     st["order"], st["total"], st["max_pos"], " (신호 재점등 시 재진입)" if st["rearm"] else "")
+                     self.dir_text(st), st["order"], st["total"], st["max_pos"], st["tp_net"] * 100, st["sl"] * 100,
+                     " [주식·상품만]" if st["only_always"] else "", " (신호 재점등 시 재진입)" if st["rearm"] else "")
         self.save_state()   # 전략 정보를 대시보드가 바로 읽을 수 있게 시작 즉시 기록
         while True:
             t0 = time.time()
