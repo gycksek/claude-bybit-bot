@@ -179,10 +179,10 @@ class Bot:
     def market_cap_usd(self, symbol):
         """바이비트 심볼 → 시총 USD. 1000PEPEUSDT 처럼 앞에 배수가 붙은 심볼은 벗겨서 찾는다."""
         base = symbol[:-4]
-        if base in self.mcap:
-            return self.mcap[base]
-        stripped = re.sub(r"^\d+", "", base)
-        return self.mcap.get(stripped, 0.0)
+        for cand in (base, re.sub(r"^\d+", "", base), re.sub(r"\d+$", "", base)):   # 1000PEPE, SHIB1000
+            if cand in self.mcap:
+                return self.mcap[cand]
+        return 0.0
 
     def refresh_market_caps(self):
         if CFG["min_mcap_krw"] <= 0:
@@ -209,6 +209,11 @@ class Bot:
                 rows = []
             else:
                 rows = [t for t in rows if self.market_cap_usd(t["symbol"]) >= min_usd]
+                big = {k for k, v in self.mcap.items() if v >= min_usd}
+                matched = {re.sub(r"\d+$", "", re.sub(r"^\d+", "", t["symbol"][:-4])) for t in rows} | {t["symbol"][:-4] for t in rows}
+                missing = sorted(big - matched, key=lambda k: -self.mcap[k])
+                log.info("시총 기준 충족 %d개 코인 중 바이비트 USDT 무기한 매칭 %d개. 미매칭(스테이블·래핑·미상장 포함): %s%s",
+                         len(big), len(rows), ", ".join(missing[:30]), " ..." if len(missing) > 30 else "")
         rows.sort(key=lambda t: -float(t["turnover24h"]))
         if CFG["top_n"] > 0:
             rows = rows[: CFG["top_n"]]
