@@ -62,8 +62,7 @@ CFG = dict(
     cooldown_sec=int(envf("COOLDOWN_MIN", 0) * 60),      # 0 = 바로 재진입 (익절 후)
     loss_cooldown_sec=int(envf("LOSS_COOLDOWN_MIN", 5) * 60),   # 손절 후 같은 종목 재진입 금지 시간
     max_spread=envf("MAX_SPREAD_PCT", 0.1) / 100,
-    min_mcap_krw=envf("MIN_MARKET_CAP_KRW", 0),           # 시가총액 하한 (원). 0 = 제한 없음
-    usdkrw=envf("USDKRW", 1430),                          # 원/달러 환율 (시가총액 기준 환산용)
+    min_mcap_usd=envf("MIN_MARKET_CAP_USD", 0) or envf("MIN_MARKET_CAP_KRW", 0) / envf("USDKRW", 1430),   # 시총 하한 USD. 0 = 제한 없음
     always={x.strip().upper() + "USDT" for x in os.getenv("ALWAYS_SYMBOLS", "").split(",") if x.strip()},
     aliases=dict(x.strip().upper().split(":", 1) for x in os.getenv("SYMBOL_ALIASES", "").split(",") if ":" in x),         # 1호가 간격이 이보다 넓으면 진입 안 함 (얇은 호가 = 미끄러짐)
     max_daily_loss=envf("MAX_DAILY_LOSS_USDT", 50),
@@ -188,7 +187,7 @@ class Bot:
         return 0.0
 
     def refresh_market_caps(self):
-        if CFG["min_mcap_krw"] <= 0:
+        if CFG["min_mcap_usd"] <= 0:
             return
         try:
             caps = self.fetch_market_caps()
@@ -205,8 +204,8 @@ class Bot:
         tick = session.get_tickers(category=CAT)["result"]["list"]
         rows = [t for t in tick if t["symbol"].endswith("USDT") and "-" not in t["symbol"]
                 and float(t.get("turnover24h") or 0) >= CFG["min_turnover"]]
-        if CFG["min_mcap_krw"] > 0:
-            min_usd = CFG["min_mcap_krw"] / CFG["usdkrw"]
+        if CFG["min_mcap_usd"] > 0:
+            min_usd = CFG["min_mcap_usd"]
             if not self.mcap:
                 log.warning("시가총액 데이터 없음 - 데이터를 받을 때까지 신규 진입 없음")
                 rows = []
@@ -246,7 +245,7 @@ class Bot:
         self.universe = [s for s in self.universe if s in self.inst]
         self.universe_at = time.time()
         log.info("감시 종목 %d개 갱신%s: %s ...", len(self.universe),
-                 f" (시총 {CFG['min_mcap_krw'] / 1e12:.1f}조원 이상)" if CFG["min_mcap_krw"] > 0 else "",
+                 f" (시총 {CFG['min_mcap_usd'] / 1e6:,.0f}M USD 이상)" if CFG["min_mcap_usd"] > 0 else "",
                  ", ".join(self.universe[:8]))
         return tick
 
