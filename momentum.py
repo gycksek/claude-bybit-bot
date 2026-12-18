@@ -86,10 +86,11 @@ STATE_FILE = "momentum_state.json"
 
 
 def _strat(sid, name, window, move, mode, rearm=False, long=True, short=True, tp_net=None, sl=None,
-           order=None, total=None, only_always=False, once=False, move_max=None, min_mcap=None, min_turnover=None):
+           order=None, total=None, only_always=False, once=False, move_max=None, min_mcap=None, min_turnover=None,
+           coins_only=False):
     """전략 설정. params.env 의 STRAT_<ID>_ENABLED / _LONG / _SHORT / _ORDER_USDT / _TOTAL_USDT / _MOVE_PCT / _MOVE_MAX_PCT
     / _WINDOW_SEC / _TP_NET_PCT / _SL_PCT / _MIN_MCAP_USD(또는 _MIN_MCAP_KRW) 로 개별 조정 가능.
-    only_always = 주식·상품(ALWAYS_SYMBOLS)만 대상. move_max = 변동률 상한(구간 전략). min_mcap = 시총 하한 USD(주식·상품은 면제)."""
+    only_always = 주식·상품(ALWAYS_SYMBOLS)만 대상. coins_only = 코인만(주식·상품 제외). move_max = 변동률 상한(구간 전략). min_mcap = 시총 하한 USD(주식·상품은 면제)."""
     g = lambda k, d: os.getenv(f"STRAT_{sid}_{k}", d)
     b = lambda k, d: str(g(k, d)).strip().lower() in ("1", "true", "yes")
     order = float(g("ORDER_USDT", order if order is not None else CFG["order_usdt"]))
@@ -105,6 +106,7 @@ def _strat(sid, name, window, move, mode, rearm=False, long=True, short=True, tp
                 mode=mode, rearm=rearm, order=order, total=total, max_pos=int(total // order) if total > 0 else 0,   # 0 = 제한 없음
                 tp_net=tp_net, tp_gross=tp_net + CFG["taker_fee"] + CFG["maker_fee"], sl=sl, only_always=only_always,
                 once=b("ONCE", once), move_max=move_max, min_mcap=min_mcap, min_turnover=min_turnover,
+                coins_only=b("COINS_ONLY", coins_only),
                 once_key=sid + (f":{g('RUN', '')}" if g("RUN", "") else ""))   # STRAT_<ID>_RUN=2 처럼 바꾸면 1회성 매수를 다시 한 번 실행   # once: 시작 후 한 번만 진입하고 끝 (1회성 매수)
 
 
@@ -130,6 +132,8 @@ ALL_STRATS = [
     _strat("R", "24시간 음전 숏", 86400, 0.0, "trend", long=False, tp_net=0.005, sl=0.02),    # 전 종목 24h 음전(0% 미만) → 숏, 익절 후 음전이면 바로 재진입
     _strat("S", "24h -0.5% 숏 (1회)", 86400, 0.005, "trend", long=False, tp_net=0.005, sl=0.01, once=True),   # 전 종목 24h -0.5% 이하 → 숏, 1회성
     _strat("T", "24h +0.5% 롱 (1회)", 86400, 0.005, "trend", short=False, tp_net=0.005, sl=0.01, once=True),  # 전 종목 24h +0.5% 이상 → 롱, 1회성
+    _strat("U", "코인 24h -0.5% 숏 (1회)", 86400, 0.005, "trend", long=False, tp_net=0.005, sl=0.01, once=True,   # 코인만(주식·상품 제외) 24h -0.5% 이하 → 숏, 1회성
+           coins_only=True),
     _strat("L", "30초 급락 롱", 30, 0.005, "revert", short=False, tp_net=0.002, sl=0.005),    # 30초 -0.5% → 롱(되돌림). P 보다 뒤
     # M: Claude 전략. 거래대금 5천만 USDT 이상인 유동성 큰 코인이 5분 안에 ±1.5% 급변하면 반대로(급락→롱, 급등→숏).
     #    큰 코인의 5분 급변은 되돌림이 가장 흔한 패턴. 익절 0.5%, 손절 3%, 종목당 20 USDT, 최대 20개(총 400)
@@ -367,6 +371,8 @@ class Bot:
         extra = []
         if st.get("only_always"):
             extra.append("주식·상품만")
+        if st.get("coins_only"):
+            extra.append("코인만")
         if st.get("min_mcap"):
             extra.append(f"시총 {Bot.mcap_text(st['min_mcap'])} 이상")
         if st.get("min_turnover"):
@@ -762,6 +768,8 @@ class Bot:
                     continue
                 if st["only_always"] and s not in CFG["always"]:
                     continue
+                if st["coins_only"] and s in CFG["always"]:
+                    continue   # 코인만: 주식·상품(ALWAYS_SYMBOLS) 제외
                 if st["min_mcap"] and s not in CFG["always"] and self.market_cap_usd(s) < st["min_mcap"]:
                     continue   # 시총 미달 (시총 데이터가 없으면 코인은 모두 제외, 주식·상품은 면제)
                 if st["min_turnover"] and s not in CFG["always"] and self.turnover.get(s, 0.0) < st["min_turnover"]:
@@ -816,7 +824,7 @@ class Bot:
                      "24시간" if st["window"] >= 86400 else f"{st['window']}초", self.sign_text(st), self.pct_text(st),
                      self.dir_text(st), st["order"], f"총 {st['total']:.0f} USDT, 최대 {st['max_pos']}개" if st["max_pos"] else "보유 개수 제한 없음",
                      st["tp_net"] * 100, st["sl"] * 100,
-                     " [주식·상품만]" if st["only_always"] else "",
+                     " [주식·상품만]" if st["only_always"] else (" [코인만]" if st["coins_only"] else ""),
                      f" [시총 {self.mcap_text(st['min_mcap'])} 이상, 주식·상품 면제]" if st["min_mcap"] else "",
                      " (신호 재점등 시 재진입)" if st["rearm"] else "")
         log.info("위험 관리: 거래대금 하한 %.0fM USDT, 방향별 노출 한도 %s, 포트폴리오 손절 %s, 일일 손실 한도 %.0f USDT",
