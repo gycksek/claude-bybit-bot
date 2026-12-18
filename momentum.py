@@ -392,7 +392,7 @@ class Bot:
     @staticmethod
     def signal(st, chg):
         """전략 기준 충족 시 진입 방향(Buy/Sell), 아니면 None."""
-        if not Bot.in_band(st, chg):
+        if not Bot.in_band(st, chg) or chg == 0:   # 변동 0 은 양전도 음전도 아님 (장 마감 중 주식 선물 등)
             return None
         up = chg > 0
         long = up if st["mode"] == "trend" else not up
