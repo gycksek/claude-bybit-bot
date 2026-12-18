@@ -95,7 +95,7 @@ def bot_state():
 def tag_closed(closed, tags):
     """청산 기록에 전략 id 붙이기: 같은 종목, 시각 차이 3분 이내 중 가장 가까운 태그."""
     for c in closed:
-        best, bd = "?", 180_000
+        best, bd = "?", 600_000   # 10분 이내 가장 가까운 태그
         for t in tags:
             if t["s"] == c["symbol"]:
                 d = abs(t["t"] * 1000 - c["t"])

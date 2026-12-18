@@ -453,11 +453,14 @@ class Bot:
             log.info("%s 손절(%s) → %d분간 재진입 금지", s, why, CFG["loss_cooldown_sec"] // 60)
 
     def last_closed_pnl(self, s):
+        """(실현손익, 청산 시각 epoch초) 또는 (None, None)."""
         try:
             rows = session.get_closed_pnl(category=CAT, symbol=s, limit=1)["result"]["list"]
-            return float(rows[0]["closedPnl"]) if rows else None
+            if not rows:
+                return None, None
+            return float(rows[0]["closedPnl"]), int(rows[0].get("updatedTime") or rows[0].get("createdTime") or 0) / 1000 or None
         except Exception:
-            return None
+            return None, None
 
     def cancel_orders(self, s):
         try:
@@ -541,7 +544,7 @@ class Bot:
         r = session.place_order(category=CAT, symbol=s, side=side, orderType="Market", qty=qty, positionIdx=0)
         log.info("주문 응답: %s", r.get("retMsg"))
         self.save_state()
-        time.sleep(1.5)
+        time.sleep(0.5)   # 포지션 반영 대기 (TP/SL 이 안 잡히면 다음 틱에 다시 시도)
         self.protect(s, orders={})
 
     def protect(self, s, pos=None, px=None, orders=None):
@@ -650,8 +653,9 @@ class Bot:
         # 포지션 소유 전략 정리: 거래소 TP/SL 로 사라진 포지션은 청산 기록에 남기고, 출처 모를 포지션은 '?' 로 표시
         for s in [s for s in self.owner if s not in positions]:
             sid = self.owner.pop(s)
-            self.closed_tags.append(dict(s=s, sid=sid, t=now))
-            pnl = None if CFG["dry_run"] else self.last_closed_pnl(s)
+            pnl, t_closed = (None, None) if CFG["dry_run"] else self.last_closed_pnl(s)
+            # 청산 시각은 거래소 기록을 쓴다: 한 틱이 길어져 늦게 알아채도 대시보드가 전략을 제대로 붙이게
+            self.closed_tags.append(dict(s=s, sid=sid, t=t_closed or now))
             log.info("청산 확인(거래소) [%s] %s 손익 %s", sid, s, "?" if pnl is None else f"{pnl:+.3f}")
             if pnl is not None and pnl < 0:
                 self.after_loss(s, "거래소 스탑")
