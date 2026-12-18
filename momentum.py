@@ -104,7 +104,8 @@ def _strat(sid, name, window, move, mode, rearm=False, long=True, short=True, tp
                 window=int(float(g("WINDOW_SEC", window))), move=float(g("MOVE_PCT", move * 100)) / 100,
                 mode=mode, rearm=rearm, order=order, total=total, max_pos=int(total // order) if total > 0 else 0,   # 0 = 제한 없음
                 tp_net=tp_net, tp_gross=tp_net + CFG["taker_fee"] + CFG["maker_fee"], sl=sl, only_always=only_always,
-                once=b("ONCE", once), move_max=move_max, min_mcap=min_mcap, min_turnover=min_turnover)   # once: 시작 후 한 번만 진입하고 끝 (1회성 매수)
+                once=b("ONCE", once), move_max=move_max, min_mcap=min_mcap, min_turnover=min_turnover,
+                once_key=sid + (f":{g('RUN', '')}" if g("RUN", "") else ""))   # STRAT_<ID>_RUN=2 처럼 바꾸면 1회성 매수를 다시 한 번 실행   # once: 시작 후 한 번만 진입하고 끝 (1회성 매수)
 
 
 # mode: trend = 오르면 롱/내리면 숏, revert = 오르면 숏/내리면 롱. window 86400 은 거래소 24시간 변동률 사용
@@ -743,7 +744,7 @@ class Bot:
         taken = set(positions)
         self.no_margin = False
         for st in STRATS:
-            if st["once"] and st["id"] in self.once_done:
+            if st["once"] and st["once_key"] in self.once_done:
                 continue
             if self.no_margin:
                 break
@@ -774,7 +775,7 @@ class Bot:
                     cands.append((abs(chg), s, side, chg))
             cands.sort(reverse=True)
             if st["once"] and self.universe:
-                self.once_done.add(st["id"])
+                self.once_done.add(st["once_key"])
                 self.save_state()
                 log.info("전략 %s 1회 실행: 조건 충족 %d개 → 진입 시도 %d개. 이후 새 진입 없음, 보유분만 관리", st["id"], len(cands), min(len(cands), max(0, slots)))
             for _, s, side, chg in cands[:max(0, slots)]:
