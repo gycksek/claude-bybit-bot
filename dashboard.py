@@ -38,7 +38,7 @@ CAT = "linear"
 
 SETTINGS_KEYS = ["NEW_ENTRIES", "ORDER_USDT", "TOTAL_USDT", "MOVE_PCT", "WINDOW_MIN", "TP_NET_PCT", "SL_PCT",
                  "MAX_DAILY_LOSS_USDT", "TOP_N", "COOLDOWN_MIN", "MAX_HOLD_MIN", "DRY_RUN", "BYBIT_TESTNET",
-                 "MIN_TURNOVER_USDT", "MAX_SIDE_EXPOSURE_PCT", "PORTFOLIO_STOP_PCT", "LOSS_COOLDOWN_MIN"]
+                 "MIN_TURNOVER_USDT", "MAX_SIDE_EXPOSURE_PCT", "PORTFOLIO_STOP_PCT", "LOSS_COOLDOWN_MIN", "STATS_SINCE"]
 
 session = None
 if not DEMO:
@@ -178,7 +178,24 @@ def fetch_live():
     except Exception as e:
         errors.append(f"거래기록 조회 실패: {e}")
     closed.sort(key=lambda c: c["t"])
+    since = stats_since_ms()
+    if since:
+        closed = [c for c in closed if c["t"] >= since]   # STATS_SINCE 이후만 집계 (승률 초기화)
     return bal, positions, closed, errors
+
+
+def stats_since_ms():
+    """params.env 의 STATS_SINCE (예: 2026-12-18T11:05Z) 이후 청산만 집계. 없으면 0."""
+    v = os.getenv("STATS_SINCE", "").strip()
+    if not v:
+        return 0
+    try:
+        dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return int(dt.timestamp() * 1000)
+    except ValueError:
+        return 0
 
 
 def fetch_demo():
@@ -466,7 +483,7 @@ const nm=o=>{const t=o.symbol.replace(/USDT$/,'');return `<b>${o.name||t}</b>`+(
 function render(s){
   const st=$('#status');st.className='chip '+(s.bot==='active'||s.bot==='running'?'status-run':s.bot==='unknown'?'status-unk':'status-stop');
   st.innerHTML=`<span class="dot"></span><b>${s.bot==='active'||s.bot==='running'?'봇 가동 중':s.bot==='unknown'?'상태 불명':'봇 중지됨'}</b>`;
-  const c=s.settings;$('#cfg').innerHTML=`전략 <b>${(s.strats||[]).length||1}개</b> · 종목당 <b>${c.ORDER_USDT}</b> USDT · 전략별 한도 <b>${+c.TOTAL_USDT>0?c.TOTAL_USDT+' USDT':'없음'}</b> · 익절 <b>${c.TP_NET_PCT}%</b> · 손절 <b>${c.SL_PCT}%</b>${c.DRY_RUN==='true'?' · <b>모의</b>':''}${String(c.NEW_ENTRIES||'true').toLowerCase()==='false'?' · <b style="color:var(--red,#c0392b)">신규 진입 중단 (보유분만 관리)</b>':''}${+c.MAX_SIDE_EXPOSURE_PCT>0?` · 방향별 노출 <b>${c.MAX_SIDE_EXPOSURE_PCT}%</b>`:''}${+c.PORTFOLIO_STOP_PCT>0?` · 포트폴리오 손절 <b>-${c.PORTFOLIO_STOP_PCT}%</b>`:''}${+c.MIN_TURNOVER_USDT>0?` · 거래대금 <b>${Math.round(+c.MIN_TURNOVER_USDT/1e6)}M+</b>`:''}${s.halted_until*1000>s.now?' · <b style="color:var(--red,#c0392b)">포트폴리오 손절 발동 · UTC 자정까지 진입 중단</b>':''}`;
+  const c=s.settings;$('#cfg').innerHTML=`전략 <b>${(s.strats||[]).length||1}개</b> · 종목당 <b>${c.ORDER_USDT}</b> USDT · 전략별 한도 <b>${+c.TOTAL_USDT>0?c.TOTAL_USDT+' USDT':'없음'}</b> · 익절 <b>${c.TP_NET_PCT}%</b> · 손절 <b>${c.SL_PCT}%</b>${c.DRY_RUN==='true'?' · <b>모의</b>':''}${String(c.NEW_ENTRIES||'true').toLowerCase()==='false'?' · <b style="color:var(--red,#c0392b)">신규 진입 중단 (보유분만 관리)</b>':''}${+c.MAX_SIDE_EXPOSURE_PCT>0?` · 방향별 노출 <b>${c.MAX_SIDE_EXPOSURE_PCT}%</b>`:''}${+c.PORTFOLIO_STOP_PCT>0?` · 포트폴리오 손절 <b>-${c.PORTFOLIO_STOP_PCT}%</b>`:''}${+c.MIN_TURNOVER_USDT>0?` · 거래대금 <b>${Math.round(+c.MIN_TURNOVER_USDT/1e6)}M+</b>`:''}${s.halted_until*1000>s.now?' · <b style="color:var(--red,#c0392b)">포트폴리오 손절 발동 · UTC 자정까지 진입 중단</b>':''}${c.STATS_SINCE?` · 집계 시작 <b>${new Date(c.STATS_SINCE.replace('Z','+00:00')).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})}</b>`:''}`;
   $('#upd').textContent='갱신 '+new Date(s.now).toLocaleTimeString('ko-KR',{hour12:false})+' · 버전 '+(s.version||'-');
   $('#errors').innerHTML=s.errors.map(e=>`<div class="err">⚠ ${e}</div>`).join('');
   const b=s.balance,maxPos=(s.strats&&s.strats.length)?(s.strats.every(t=>t.max_pos)?s.strats.reduce((a,t)=>a+t.max_pos,0):0):(+c.TOTAL_USDT>0?Math.floor(+c.TOTAL_USDT/ +c.ORDER_USDT):0);
