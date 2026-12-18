@@ -149,8 +149,9 @@ ALL_STRATS = [
     _strat("T", "24h +0.5% 롱 (1회)", 86400, 0.005, "trend", short=False, tp_net=0.005, sl=0.01, once=True),  # 전 종목 24h +0.5% 이상 → 롱, 1회성
     _strat("U", "코인 24h -0.5% 숏 (1회)", 86400, 0.005, "trend", long=False, tp_net=0.005, sl=0.01, once=True,   # 코인만(주식·상품 제외) 24h -0.5% 이하 → 숏, 1회성
            coins_only=True),
-    # X: 시총 상위 50 주식(고정 목록, params.env 의 STRAT_X_TICKERS 로 교체 가능) 중 바이비트에 선물이 있는 것 전부 롱, 1회성
-    _strat("X", "시총 상위 50 주식 롱 (1회)", 86400, 0.0, "any", short=False, tp_net=0.005, sl=0.01, once=True,
+    # X: 시총 상위 50 주식(고정 목록, params.env 의 STRAT_X_TICKERS 로 교체 가능) 중 바이비트에 선물이 있는 것 전부 롱.
+    #    익절·손절로 빠지면 바로(손절 뒤엔 LOSS_COOLDOWN_MIN 뒤) 다시 삼. STRAT_X_ONCE=true 면 1회성
+    _strat("X", "시총 상위 50 주식 롱", 86400, 0.0, "any", short=False, tp_net=0.005, sl=0.01,
            only_always=True, tickers=TOP50_STOCKS),
     _strat("V", "10분 양전 롱", 600, 0.0, "trend", short=False, tp_net=0.005, sl=0.01),   # 전 종목 10분 전보다 오르면(양전) 롱, 익절 0.5% 손절 1%
     _strat("W", "10분 음전 숏", 600, 0.0, "trend", long=False, tp_net=0.005, sl=0.01),    # 전 종목 10분 전보다 내리면(음전) 숏
