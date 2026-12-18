@@ -92,10 +92,10 @@ TRADFI_TYPES = {x.strip().lower() for x in os.getenv("TRADFI_TYPES", "stock,etf,
 
 def _strat(sid, name, window, move, mode, rearm=False, long=True, short=True, tp_net=None, sl=None,
            order=None, total=None, only_always=False, once=False, move_max=None, min_mcap=None, min_turnover=None,
-           coins_only=False, top_mcap=0):
+           coins_only=False, top_mcap=0, tickers=None):
     """전략 설정. params.env 의 STRAT_<ID>_ENABLED / _LONG / _SHORT / _ORDER_USDT / _TOTAL_USDT / _MOVE_PCT / _MOVE_MAX_PCT
     / _WINDOW_SEC / _TP_NET_PCT / _SL_PCT / _MIN_MCAP_USD(또는 _MIN_MCAP_KRW) / _ONLY_ALWAYS / _COINS_ONLY 로 개별 조정 가능.
-    only_always = 주식·상품(ALWAYS_SYMBOLS)만 대상. coins_only = 코인만(주식·상품 제외). top_mcap = 시총 상위 N개 코인만.
+    only_always = 주식·상품(ALWAYS_SYMBOLS)만 대상. coins_only = 코인만(주식·상품 제외). top_mcap = 시총 상위 N개 코인만. tickers = 기초자산 티커 목록(주식, 거래소 underlyingTicker 기준).
     mode "any" = 가격 조건 없이 대상 전부 진입 (long/short 중 켜진 방향). move_max = 변동률 상한(구간 전략). min_mcap = 시총 하한 USD(주식·상품은 면제)."""
     g = lambda k, d: os.getenv(f"STRAT_{sid}_{k}", d)
     b = lambda k, d: str(g(k, d)).strip().lower() in ("1", "true", "yes")
@@ -113,8 +113,15 @@ def _strat(sid, name, window, move, mode, rearm=False, long=True, short=True, tp
                 tp_net=tp_net, tp_gross=tp_net + CFG["taker_fee"] + CFG["maker_fee"], sl=sl, only_always=b("ONLY_ALWAYS", only_always),
                 once=b("ONCE", once), move_max=move_max, min_mcap=min_mcap, min_turnover=min_turnover,
                 coins_only=b("COINS_ONLY", coins_only), top_mcap=int(float(g("TOP_MCAP", top_mcap))),   # 시총 상위 N개 코인만 (0 = 조건 없음)
+                tickers={x.strip().upper() for x in str(g("TICKERS", ",".join(tickers or []))).split(",") if x.strip()},   # 기초자산 티커 목록으로 대상 지정 (주식)
                 once_key=sid + (f":{g('RUN', '')}" if g("RUN", "") else ""))   # STRAT_<ID>_RUN=2 처럼 바꾸면 1회성 매수를 다시 한 번 실행   # once: 시작 후 한 번만 진입하고 끝 (1회성 매수)
 
+
+# 미국 상장 시가총액 상위 50 종목 (2026년 기준 고정 목록. 순위는 천천히 바뀌므로 필요하면 params.env 의 STRAT_X_TICKERS 로 교체)
+TOP50_STOCKS = ["NVDA", "MSFT", "AAPL", "AMZN", "GOOGL", "META", "AVGO", "TSLA", "BRKB", "TSM", "WMT", "JPM", "LLY", "V", "ORCL",
+                "MA", "NFLX", "XOM", "COST", "JNJ", "PLTR", "HD", "ABBV", "PG", "BAC", "SAP", "ASML", "KO", "UNH", "GE",
+                "CVX", "AMD", "CSCO", "TMUS", "PM", "WFC", "MS", "IBM", "CRM", "ABT", "LIN", "GS", "AXP", "MCD", "INTU",
+                "NOW", "DIS", "RTX", "MRK", "CAT"]
 
 # mode: trend = 오르면 롱/내리면 숏, revert = 오르면 숏/내리면 롱. window 86400 은 거래소 24시간 변동률 사용
 ALL_STRATS = [
@@ -140,8 +147,9 @@ ALL_STRATS = [
     _strat("T", "24h +0.5% 롱 (1회)", 86400, 0.005, "trend", short=False, tp_net=0.005, sl=0.01, once=True),  # 전 종목 24h +0.5% 이상 → 롱, 1회성
     _strat("U", "코인 24h -0.5% 숏 (1회)", 86400, 0.005, "trend", long=False, tp_net=0.005, sl=0.01, once=True,   # 코인만(주식·상품 제외) 24h -0.5% 이하 → 숏, 1회성
            coins_only=True),
-    _strat("X", "시총 상위 50 롱 (1회)", 86400, 0.0, "any", short=False, tp_net=0.005, sl=0.01, once=True,   # 시총 상위 50 코인(스테이블 제외) 전부 롱, 1회성
-           coins_only=True, top_mcap=50),
+    # X: 시총 상위 50 주식(고정 목록, params.env 의 STRAT_X_TICKERS 로 교체 가능) 중 바이비트에 선물이 있는 것 전부 롱, 1회성
+    _strat("X", "시총 상위 50 주식 롱 (1회)", 86400, 0.0, "any", short=False, tp_net=0.005, sl=0.01, once=True,
+           only_always=True, tickers=TOP50_STOCKS),
     _strat("V", "10분 양전 롱", 600, 0.0, "trend", short=False, tp_net=0.005, sl=0.01),   # 전 종목 10분 전보다 오르면(양전) 롱, 익절 0.5% 손절 1%
     _strat("W", "10분 음전 숏", 600, 0.0, "trend", long=False, tp_net=0.005, sl=0.01),    # 전 종목 10분 전보다 내리면(음전) 숏
     _strat("L", "30초 급락 롱", 30, 0.005, "revert", short=False, tp_net=0.002, sl=0.005),    # 30초 -0.5% → 롱(되돌림). P 보다 뒤
@@ -172,6 +180,7 @@ class Bot:
         self.universe = []          # 감시 심볼
         self.inst = {}              # symbol -> {qty_step, min_qty, tick, min_notional}
         self.tradfi = set()         # 거래소 symbolType 으로 분류한 주식·ETF·상품 선물
+        self.underlying = {}        # 주식 선물 심볼 -> 기초자산 티커 (거래소 underlyingTicker)
         self.opened_at = {}         # symbol -> 봇이 진입한 시각. 거래소 createdTime 은 그 종목을 처음 거래한 시각이라 재진입 때 틀림
         self.hist = {}              # symbol -> deque[(ts, price)]
         self.pct24 = {}             # symbol -> 거래소 24시간 변동률
@@ -294,6 +303,8 @@ class Bot:
             typ = (i.get("symbolType") or "").strip().lower()
             if typ and typ in TRADFI_TYPES and i["symbol"].endswith("USDT"):
                 found.setdefault(typ, []).append(i["symbol"])
+                und = (i.get("underlyingTicker") or i.get("baseCoin") or i["symbol"][:-4]).upper()
+                self.underlying[i["symbol"]] = und.replace(".", "").replace("-", "")   # BRK.B → BRKB
         auto = {sym for lst in found.values() for sym in lst}
         if auto != self.tradfi:
             self.tradfi = auto
@@ -437,7 +448,7 @@ class Bot:
             extra.append(f"익절 {st['tp_net'] * 100:g}% · 손절 {st['sl'] * 100:g}%")
         tail = f" ({', '.join(extra)})" if extra else ""
         if st["mode"] == "any":   # 가격 조건 없음
-            what = f"시총 상위 {st['top_mcap']}" if st.get("top_mcap") else "대상 전부"
+            what = f"시총 상위 {st['top_mcap']}" if st.get("top_mcap") else f"지정 {len(st['tickers'])}종목" if st.get("tickers") else "대상 전부"
             return [f"{what} → {'롱' if st['long'] else '숏'}{tail}"]
         if st["move"] <= 0:   # 기준 0 = 방향만 봄 (양전/음전)
             return ([f"양전 → {up}{tail}"] if up_on else []) + ([f"음전 → {down}{tail}"] if down_on else [])
@@ -845,6 +856,8 @@ class Bot:
                     continue
                 if st["coins_only"] and s in CFG["always"]:
                     continue   # 코인만: 주식·상품(ALWAYS_SYMBOLS) 제외
+                if st["tickers"] and self.underlying.get(s, s[:-4]) not in st["tickers"] and s[:-4] not in st["tickers"]:
+                    continue   # 지정 티커 목록 밖
                 if st["min_mcap"] and s not in CFG["always"] and self.market_cap_usd(s) < st["min_mcap"]:
                     continue   # 시총 미달 (시총 데이터가 없으면 코인은 모두 제외, 주식·상품은 면제)
                 if st["min_turnover"] and s not in CFG["always"] and self.turnover.get(s, 0.0) < st["min_turnover"]:
@@ -861,6 +874,10 @@ class Bot:
                 self.once_done.add(st["once_key"])
                 self.save_state()
                 log.info("전략 %s 1회 실행: 조건 충족 %d개 → 진입 시도 %d개. 이후 새 진입 없음, 보유분만 관리", st["id"], len(cands), min(len(cands), max(0, slots)))
+                if st["tickers"]:
+                    have = {self.underlying.get(s, s[:-4]) for _, s, _, _ in cands} | {s[:-4] for _, s, _, _ in cands}
+                    log.info("전략 %s 지정 %d종목 중 바이비트 선물 없음/제외 %d개: %s", st["id"], len(st["tickers"]), len(st["tickers"] - have),
+                             ", ".join(sorted(st["tickers"] - have)) or "없음")
             for _, s, side, chg in cands[:max(0, slots)]:
                 if room[side] < st["order"]:
                     continue

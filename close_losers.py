@@ -2,6 +2,8 @@
   sudo /opt/bybit-bot/.venv/bin/python /opt/bybit-bot-src/close_losers.py --pct 1        # -1% 이하 전부 청산
   sudo /opt/bybit-bot/.venv/bin/python /opt/bybit-bot-src/close_losers.py --pct 1 --dry  # 목록만 보고 안 팜
   sudo /opt/bybit-bot/.venv/bin/python /opt/bybit-bot-src/close_losers.py --all          # 보유 포지션 전부 청산
+  sudo /opt/bybit-bot/.venv/bin/python /opt/bybit-bot-src/close_losers.py --strat X      # X 전략이 잡은 포지션만 전부 청산
+  sudo /opt/bybit-bot/.venv/bin/python /opt/bybit-bot-src/close_losers.py --strat X --coins   # 그중 코인만 (주식·상품 선물 제외). --stocks 는 반대
 ※ 봇의 신규 진입(NEW_ENTRIES)이 켜져 있으면 바로 다시 사므로, 먼저 params.env 에서 NEW_ENTRIES=false 로 끄고 실행
 출력은 영문 (브라우저 SSH 호환)."""
 import argparse
@@ -19,7 +21,17 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--pct", type=float, default=1.0, help="close positions at or below -PCT %% unrealised (default 1)")
 ap.add_argument("--dry", action="store_true", help="list only, do not close")
 ap.add_argument("--all", action="store_true", help="close every open position regardless of pnl")
+ap.add_argument("--strat", default="", help="only positions owned by this strategy id (from the bot state file), e.g. X")
+ap.add_argument("--state", default="/opt/bybit-bot/momentum_state.json", help="bot state file (for --strat)")
+ap.add_argument("--coins", action="store_true", help="only crypto positions (exclude stock/ETF/commodity perps)")
+ap.add_argument("--stocks", action="store_true", help="only stock/ETF/commodity perps")
 a = ap.parse_args()
+owner = {}
+if a.strat:
+    import json
+    with open(a.state, encoding="utf-8") as f:
+        owner = json.load(f).get("owner", {})
+    a.all = True   # --strat 은 손익과 무관하게 그 전략 포지션 전부
 
 s = HTTP(testnet=os.getenv("BYBIT_TESTNET", "false").lower() in ("1", "true", "yes"),
          api_key=os.getenv("BYBIT_API_KEY"), api_secret=os.getenv("BYBIT_API_SECRET"), recv_window=10000)
@@ -31,10 +43,25 @@ for _ in range(20):
     if not cursor:
         break
 
+tradfi = set()
+if a.coins or a.stocks:
+    cursor = ""
+    for _ in range(20):
+        r = s.get_instruments_info(category="linear", limit=1000, cursor=cursor)["result"]
+        tradfi |= {i["symbol"] for i in r["list"] if (i.get("symbolType") or "").strip()}
+        cursor = r.get("nextPageCursor") or ""
+        if not cursor:
+            break
 targets = []
 for p in rows:
+    if a.coins and p["symbol"] in tradfi:
+        continue
+    if a.stocks and p["symbol"] not in tradfi:
+        continue
     entry, size, upl = float(p["avgPrice"]), float(p["size"]), float(p.get("unrealisedPnl") or 0)
     pct = upl / (entry * size) * 100 if entry * size else 0
+    if a.strat and owner.get(p["symbol"]) != a.strat.upper():
+        continue
     if a.all or pct <= -a.pct:
         targets.append((pct, p))
 targets.sort(key=lambda x: x[0])   # 수익률 같은 종목이 있으면 dict 비교로 에러나므로 키 지정
