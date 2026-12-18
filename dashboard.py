@@ -525,11 +525,12 @@ function render(s){
   const names={A:'5분 추세',B:'1분 역추세',C:'24시간 역추세',D:'30초 추세',E:'주식 24h 급등 (1회)',F:'24시간 급등',G:'24시간 상승',H:'24시간 2~10% 상승',I:'24시간 7~15% 하락',J:'시총 1조↑ 3% 하락',K:'24시간 하락 숏',L:'30초 급락 롱',N:'30초 급등 숏',O:'1분 급등 숏',P:'1분 급락 롱',Q:'24시간 양전 롱',R:'24시간 음전 숏',S:'24h -0.5% 숏 (1회)',T:'24h +0.5% 롱 (1회)',M:'5분 급변 되돌림 (Claude)'};
   const win=t=>t.window>=86400?'24시간':t.window>=60?(t.window/60)+'분':t.window+'초';
   const rule=t=>(t.rules&&t.rules.length)?t.rules.map(r=>`${win(t)} ${r}`).join('<br>'):`${win(t)} ${t.sign||'±'}${(+t.move).toFixed(t.move<1?2:1)}% → ${t.dir||''}`;
-  const ids=(s.strats&&s.strats.length)?s.strats.map(t=>t.id):Object.keys(s.by_strat||{});
-  $('#strats').innerHTML=ids.length?`<table><tr><th>전략</th><th>규칙</th><th class=r>보유</th><th class=r>오늘 손익</th><th class=r>7일 손익</th><th class=r>7일 승률</th></tr>`+
-    ids.map(id=>{const t=(s.strats||[]).find(x=>x.id===id)||{},d=(s.by_strat||{})[id]||{n:0,wins:0,pnl:0,today:0,today_n:0};
-      return `<tr><td><span class="sid">${id}</span> ${t.name||names[id]||''}</td><td class=muted>${t.window?rule(t):'-'}</td><td class=r>${(s.held_by||{})[id]||0}${t.max_pos?' / '+t.max_pos:''}</td><td class="r ${cls(d.today)}">${fmt(d.today,3)} <span class=muted>(${d.today_n}건)</span></td><td class="r ${cls(d.pnl)}">${fmt(d.pnl,3)}</td><td class=r>${d.n?Math.round(d.wins/d.n*100)+'%':'-'} <span class=muted>${d.n?d.wins+'승 '+(d.n-d.wins)+'패':''}</span></td></tr>`}).join('')+'</table>'
-    :'<div class="empty">봇이 전략 정보를 아직 기록하지 않음</div>';
+  const active=(s.strats||[]).map(t=>t.id);   // 켜진 전략 (봇 시작 시 기록)
+  const past=Object.keys(s.by_strat||{}).filter(id=>!active.includes(id)&&id!=='?');   // 꺼졌지만 7일 내 기록이 있는 전략
+  const ids=active.concat(past);
+  $('#strats').innerHTML=(active.length?'':'<div class="empty" style="padding:6px 0">활성 전략 없음 · 신규 진입 안 함</div>')+(ids.length?`<table><tr><th>전략</th><th>규칙</th><th class=r>보유</th><th class=r>오늘 손익</th><th class=r>7일 손익</th><th class=r>7일 승률</th></tr>`+
+    ids.map(id=>{const on=active.includes(id),t=(s.strats||[]).find(x=>x.id===id)||{},d=(s.by_strat||{})[id]||{n:0,wins:0,pnl:0,today:0,today_n:0};
+      return `<tr${on?'':' style="opacity:.55"'}><td><span class="sid">${id}</span> ${t.name||names[id]||''}${on?'':' <span class=muted>(꺼짐)</span>'}</td><td class=muted>${t.window?rule(t):(on?'-':'기록만 표시')}</td><td class=r>${(s.held_by||{})[id]||0}${t.max_pos?' / '+t.max_pos:''}</td><td class="r ${cls(d.today)}">${fmt(d.today,3)} <span class=muted>(${d.today_n}건)</span></td><td class="r ${cls(d.pnl)}">${fmt(d.pnl,3)}</td><td class=r>${d.n?Math.round(d.wins/d.n*100)+'%':'-'} <span class=muted>${d.n?d.wins+'승 '+(d.n-d.wins)+'패':''}</span></td></tr>`}).join('')+'</table>':'');
   const th=s.themes||[],sp=s.stock_perps||[];
   const trow=t=>`<tr><td><b>${t.name}</b> <span class=muted>${t.ticker}</span></td><td class="r ${cls(t.chg)}">${fmt(t.chg,2)}%</td></tr>`;
   const srow=t=>`<tr><td><b>${t.name||t.symbol}</b> <span class=muted>${t.symbol}</span></td><td class=r>${px(t.px)}</td><td class="r ${cls(t.chg)}">${fmt(t.chg,2)}%</td></tr>`;
