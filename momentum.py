@@ -86,7 +86,7 @@ STATE_FILE = "momentum_state.json"
 
 
 def _strat(sid, name, window, move, mode, rearm=False, long=True, short=True, tp_net=None, sl=None,
-           order=None, total=None, only_always=False, once=False, move_max=None, min_mcap=None):
+           order=None, total=None, only_always=False, once=False, move_max=None, min_mcap=None, min_turnover=None):
     """전략 설정. params.env 의 STRAT_<ID>_ENABLED / _LONG / _SHORT / _ORDER_USDT / _TOTAL_USDT / _MOVE_PCT / _MOVE_MAX_PCT
     / _WINDOW_SEC / _TP_NET_PCT / _SL_PCT / _MIN_MCAP_USD(또는 _MIN_MCAP_KRW) 로 개별 조정 가능.
     only_always = 주식·상품(ALWAYS_SYMBOLS)만 대상. move_max = 변동률 상한(구간 전략). min_mcap = 시총 하한 USD(주식·상품은 면제)."""
@@ -98,12 +98,13 @@ def _strat(sid, name, window, move, mode, rearm=False, long=True, short=True, tp
     sl = float(g("SL_PCT", (sl if sl is not None else CFG["sl"]) * 100)) / 100
     move_max = float(g("MOVE_MAX_PCT", (move_max or 0) * 100)) / 100 or None
     min_mcap = float(g("MIN_MCAP_USD", 0)) or float(g("MIN_MCAP_KRW", 0)) / envf("USDKRW", 1430) or (min_mcap or 0)
+    min_turnover = float(g("MIN_TURNOVER_USDT", min_turnover or 0))   # 전략별 24h 거래대금 하한 (주식·상품 면제)
     return dict(id=sid, name=name, enabled=b("ENABLED", True), long=b("LONG", long) and CFG["allow_long"],
                 short=b("SHORT", short) and CFG["allow_short"],
                 window=int(float(g("WINDOW_SEC", window))), move=float(g("MOVE_PCT", move * 100)) / 100,
                 mode=mode, rearm=rearm, order=order, total=total, max_pos=int(total // order) if total > 0 else 0,   # 0 = 제한 없음
                 tp_net=tp_net, tp_gross=tp_net + CFG["taker_fee"] + CFG["maker_fee"], sl=sl, only_always=only_always,
-                once=b("ONCE", once), move_max=move_max, min_mcap=min_mcap)   # once: 시작 후 한 번만 진입하고 끝 (1회성 매수)
+                once=b("ONCE", once), move_max=move_max, min_mcap=min_mcap, min_turnover=min_turnover)   # once: 시작 후 한 번만 진입하고 끝 (1회성 매수)
 
 
 # mode: trend = 오르면 롱/내리면 숏, revert = 오르면 숏/내리면 롱. window 86400 은 거래소 24시간 변동률 사용
@@ -121,6 +122,9 @@ ALL_STRATS = [
     _strat("J", "시총 1조↑ 3% 하락", 86400, 0.03, "revert", rearm=True, short=False,                  # 시총 1조원 이상, 24h -3% → 롱
            min_mcap=1e12 / envf("USDKRW", 1430)),
     _strat("K", "24시간 하락 숏", 86400, 0.03, "trend", rearm=True, long=False),             # 전 종목 24h -3% → 숏
+    # M: Claude 전략. 거래대금 5천만 USDT 이상인 유동성 큰 코인이 5분 안에 ±1.5% 급변하면 반대로(급락→롱, 급등→숏).
+    #    큰 코인의 5분 급변은 되돌림이 가장 흔한 패턴. 익절 0.5%, 손절 3%, 종목당 20 USDT, 최대 20개(총 400)
+    _strat("M", "5분 급변 되돌림 (Claude)", 300, 0.015, "revert", tp_net=0.005, sl=0.03, total=400, min_turnover=5e7),
 ]
 STRATS = [st for st in ALL_STRATS if st["enabled"]]
 STRAT_BY_ID = {st["id"]: st for st in ALL_STRATS}   # 꺼진 전략의 기존 포지션도 그 전략의 익절·손절로 관리
@@ -158,6 +162,7 @@ class Bot:
         self.universe_at = 0
         self.mcap = {}              # 코인 티커(예: BTC) -> 시가총액 USD (CoinGecko, 1시간마다)
         self.halted_until = 0       # 포트폴리오 손절 발동 후 신규 진입 중단 시각(UTC 자정)
+        self.turnover = {}          # symbol -> 24h 거래대금 USDT (1시간마다 갱신)
         self._equity = (0.0, 0.0)   # (조회 시각, 계좌 자산 USDT)
         self.load_state()
 
@@ -235,6 +240,7 @@ class Bot:
     def refresh_universe(self):
         self.refresh_market_caps()
         tick = session.get_tickers(category=CAT)["result"]["list"]
+        self.turnover = {t["symbol"]: float(t.get("turnover24h") or 0) for t in tick if t["symbol"].endswith("USDT")}
         rows = [t for t in tick if t["symbol"].endswith("USDT") and "-" not in t["symbol"]
                 and (float(t.get("turnover24h") or 0) >= CFG["min_turnover"] or t["symbol"] in CFG["always"])]
         if CFG["min_mcap_usd"] > 0:
@@ -354,6 +360,8 @@ class Bot:
             extra.append("주식·상품만")
         if st.get("min_mcap"):
             extra.append(f"시총 {Bot.mcap_text(st['min_mcap'])} 이상")
+        if st.get("min_turnover"):
+            extra.append(f"거래대금 {st['min_turnover'] / 1e6:g}M+")
         if st.get("once"):
             extra.append("1회성")
         if abs(st["tp_net"] - CFG["tp_net"]) > 1e-9 or abs(st["sl"] - CFG["sl"]) > 1e-9:
@@ -741,6 +749,8 @@ class Bot:
                     continue
                 if st["min_mcap"] and s not in CFG["always"] and self.market_cap_usd(s) < st["min_mcap"]:
                     continue   # 시총 미달 (시총 데이터가 없으면 코인은 모두 제외, 주식·상품은 면제)
+                if st["min_turnover"] and s not in CFG["always"] and self.turnover.get(s, 0.0) < st["min_turnover"]:
+                    continue   # 전략별 거래대금 하한 미달
                 side = self.signal(st, chg)
                 if side and self.spread.get(s, 0.0) > CFG["max_spread"]:
                     continue   # 호가가 얇은 종목은 미끄러짐이 커서 건너뜀
