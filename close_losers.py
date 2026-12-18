@@ -37,7 +37,7 @@ for p in rows:
     pct = upl / (entry * size) * 100 if entry * size else 0
     if a.all or pct <= -a.pct:
         targets.append((pct, p))
-targets.sort()
+targets.sort(key=lambda x: x[0])   # 수익률 같은 종목이 있으면 dict 비교로 에러나므로 키 지정
 print(f"open positions: {len(rows)}   {'ALL' if a.all else f'at or below -{a.pct:g}%'}: {len(targets)}   total upl of those: {sum(float(p['unrealisedPnl']) for _, p in targets):+.3f} USDT")
 for pct, p in targets:
     print(f"  {p['symbol']:<14} {p['side']:<4} size {p['size']:<12} entry {p['avgPrice']:<12} mark {p['markPrice']:<12} upl {float(p['unrealisedPnl']):+8.3f} ({pct:+.2f}%)")
