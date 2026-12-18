@@ -87,7 +87,7 @@ def bot_state():
     try:
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "momentum_state.json"), encoding="utf-8") as f:
             st = json.load(f)
-        return dict(strats=st.get("strats", []), owner=st.get("owner", {}), tags=st.get("closed_tags", []), halted_until=st.get("halted_until", 0))
+        return dict(strats=st.get("strats", []), owner=st.get("owner", {}), opened_at=st.get("opened_at", {}), tags=st.get("closed_tags", []), halted_until=st.get("halted_until", 0))
     except Exception:
         return dict(strats=[], owner={}, tags=[], halted_until=0)
 
@@ -140,7 +140,7 @@ def fetch_live():
             positions.append(dict(
                 symbol=p["symbol"], side="롱" if p["side"] == "Buy" else "숏", size=p["size"], entry=entry, mark=mark,
                 upl=upl, upl_pct=(upl / notional * 100) if notional else 0, tp=p.get("takeProfit") or "",
-                sl=p.get("stopLoss") or "", opened=int(p.get("createdTime") or p.get("updatedTime") or 0)))
+                sl=p.get("stopLoss") or "", opened=int(p.get("updatedTime") or p.get("createdTime") or 0)))   # createdTime 은 종목 최초 거래 시각이라 재진입 때 틀림
     except Exception as e:
         errors.append(f"포지션 조회 실패: {e}")
     try:  # 익절은 지정가 reduce-only 주문으로 걸려 있으므로 미체결 주문에서 익절가를 가져온다
@@ -400,6 +400,8 @@ def state():
                 closed = [c for c in closed if c["t"] >= ss.get(c.get("sid", "?"), 0)]
             for p in positions:
                 p["sid"] = bs["owner"].get(p["symbol"], "?")
+                if bs.get("opened_at", {}).get(p["symbol"]):
+                    p["opened"] = int(bs["opened_at"][p["symbol"]] * 1000)   # 봇이 기록한 실제 진입 시각
         today = [c for c in closed if c["t"] >= day0]
         wins = sum(1 for c in today if c["pnl"] > 0)
         by = {}

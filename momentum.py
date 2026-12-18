@@ -165,6 +165,7 @@ class Bot:
         self.universe = []          # 감시 심볼
         self.inst = {}              # symbol -> {qty_step, min_qty, tick, min_notional}
         self.tradfi = set()         # 거래소 symbolType 으로 분류한 주식·ETF·상품 선물
+        self.opened_at = {}         # symbol -> 봇이 진입한 시각. 거래소 createdTime 은 그 종목을 처음 거래한 시각이라 재진입 때 틀림
         self.hist = {}              # symbol -> deque[(ts, price)]
         self.pct24 = {}             # symbol -> 거래소 24시간 변동률
         self.spread = {}            # symbol -> (매도1호가-매수1호가)/매수1호가
@@ -196,6 +197,7 @@ class Bot:
             self.blocked = set(st.get("blocked", []))
             self.mcap = st.get("mcap", {})
             self.owner = st.get("owner", {})
+            self.opened_at = st.get("opened_at", {})
             self.disarmed = st.get("disarmed", {})
             self.closed_tags = st.get("closed_tags", [])
             self.once_done = set(st.get("once_done", []))
@@ -205,7 +207,7 @@ class Bot:
     def save_state(self):
         tmp = STATE_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(dict(cooldown=self.cooldown, sim=self.sim, sim_pnl=self.sim_pnl, owner=self.owner, blocked=sorted(self.blocked), mcap=self.mcap,
+            json.dump(dict(cooldown=self.cooldown, sim=self.sim, sim_pnl=self.sim_pnl, owner=self.owner, opened_at=self.opened_at, blocked=sorted(self.blocked), mcap=self.mcap,
                            disarmed=self.disarmed, closed_tags=self.closed_tags[-5000:], once_done=sorted(self.once_done), halted_until=self.halted_until,
                            strats=[dict(id=t["id"], name=t["name"], window=t["window"], move=t["move"] * 100,
                                         mode=t["mode"], order=t["order"], total=t["total"], max_pos=t["max_pos"],
@@ -444,7 +446,7 @@ class Bot:
                 if float(p["size"]) > 0:
                     out[p["symbol"]] = dict(side=p["side"], size=p["size"], entry=float(p["avgPrice"]),
                                             tp=p.get("takeProfit") or "", sl=p.get("stopLoss") or "", upl=float(p.get("unrealisedPnl") or 0),
-                                            opened=int(p.get("createdTime") or p.get("updatedTime") or 0) / 1000)
+                                            opened=self.opened_at.get(p["symbol"]) or int(p.get("updatedTime") or p.get("createdTime") or 0) / 1000)
             cursor = r.get("nextPageCursor") or ""
             if not cursor:
                 break
@@ -559,6 +561,7 @@ class Bot:
         log.info("진입 %s %s qty=%s @ %s [%s %s] %s", "롱" if side == "Buy" else "숏", s, qty, px, st["id"], reason, tag)
         self.cooldown[s] = time.time() + CFG["cooldown_sec"]
         self.owner[s] = st["id"]
+        self.opened_at[s] = time.time()
         if st["rearm"]:
             self.disarmed[f"{st['id']}:{s}"] = True
         if CFG["dry_run"]:
@@ -617,6 +620,7 @@ class Bot:
         pnl = (px - pos["entry"]) * float(pos["size"]) * (1 if pos["side"] == "Buy" else -1)
         pnl -= 2 * CFG["taker_fee"] * px * float(pos["size"])
         sid = self.owner.pop(s, "?")
+        self.opened_at.pop(s, None)
         log.info("청산(%s) [%s] %s %s @ %s 손익≈%.3f USDT %s", reason, sid, s, pos["side"], px, pnl,
                  "(DRY_RUN)" if CFG["dry_run"] else "")
         self.closed_tags.append(dict(s=s, sid=sid, t=time.time()))
@@ -683,6 +687,7 @@ class Bot:
         # 포지션 소유 전략 정리: 거래소 TP/SL 로 사라진 포지션은 청산 기록에 남기고, 출처 모를 포지션은 '?' 로 표시
         for s in [s for s in self.owner if s not in positions]:
             sid = self.owner.pop(s)
+            self.opened_at.pop(s, None)
             pnl, t_closed = (None, None) if CFG["dry_run"] else self.last_closed_pnl(s)
             # 청산 시각은 거래소 기록을 쓴다: 한 틱이 길어져 늦게 알아채도 대시보드가 전략을 제대로 붙이게
             self.closed_tags.append(dict(s=s, sid=sid, t=t_closed or now))
@@ -820,10 +825,12 @@ class Bot:
                     if "110132" in msg or "region" in msg.lower():
                         self.blocked.add(s)
                         self.owner.pop(s, None)
+                        self.opened_at.pop(s, None)
                         self.save_state()
                         log.warning("%s 는 이 지역에서 거래 불가 (거래소 거부) - 영구 제외 (총 %d개)", s, len(self.blocked))
                     elif "110007" in msg or "not enough" in msg.lower() or "insufficient" in msg.lower():
                         self.owner.pop(s, None)
+                        self.opened_at.pop(s, None)
                         self.no_margin = True
                         if int(now) % 300 < CFG["poll_sec"]:
                             log.warning("주문 가능 잔고 부족 (%s) - 이번 틱 신규 진입 중단", s)
