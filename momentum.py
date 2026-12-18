@@ -174,7 +174,7 @@ class Bot:
         tmp = STATE_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(dict(cooldown=self.cooldown, sim=self.sim, sim_pnl=self.sim_pnl, owner=self.owner, blocked=sorted(self.blocked), mcap=self.mcap,
-                           disarmed=self.disarmed, closed_tags=self.closed_tags[-300:], once_done=sorted(self.once_done),
+                           disarmed=self.disarmed, closed_tags=self.closed_tags[-5000:], once_done=sorted(self.once_done),
                            strats=[dict(id=t["id"], name=t["name"], window=t["window"], move=t["move"] * 100,
                                         mode=t["mode"], order=t["order"], total=t["total"], max_pos=t["max_pos"],
                                         dir=Bot.dir_text(t), sign=Bot.sign_text(t), rules=Bot.rule_lines(t))
