@@ -67,7 +67,8 @@ CFG = dict(
     loss_cooldown_sec=int(envf("LOSS_COOLDOWN_MIN", 5) * 60),   # 손절 후 같은 종목 재진입 금지 시간
     max_spread=envf("MAX_SPREAD_PCT", 0.1) / 100,
     min_mcap_usd=envf("MIN_MARKET_CAP_USD", 0) or envf("MIN_MARKET_CAP_KRW", 0) / envf("USDKRW", 1430),   # 시총 하한 USD. 0 = 제한 없음
-    always={x.strip().upper() + "USDT" for x in os.getenv("ALWAYS_SYMBOLS", "").split(",") if x.strip()},
+    always={x.strip().upper() + "USDT" for x in os.getenv("ALWAYS_SYMBOLS", "").split(",") if x.strip()},   # 주식·상품 대상 (시작 후 거래소 분류가 합쳐짐)
+    always_manual={x.strip().upper() + "USDT" for x in os.getenv("ALWAYS_SYMBOLS", "").split(",") if x.strip()},
     aliases=dict(x.strip().upper().split(":", 1) for x in os.getenv("SYMBOL_ALIASES", "").split(",") if ":" in x),         # 1호가 간격이 이보다 넓으면 진입 안 함 (얇은 호가 = 미끄러짐)
     max_daily_loss=envf("MAX_DAILY_LOSS_USDT", 50),
     top_n=int(envf("TOP_N", 0)),                          # 0 = 전 종목
@@ -83,6 +84,10 @@ CFG["tp_gross"] = CFG["tp_net"] + CFG["taker_fee"] + CFG["maker_fee"]   # 진입
 CFG["tp_overshoot"] = 0.002   # 지정가 익절이 걸려 있는데 가격이 익절가를 이만큼 더 지나쳐도 안 팔렸으면 시장가 정리
 CFG["max_pos"] = int(CFG["total_usdt"] // CFG["order_usdt"]) if CFG["total_usdt"] > 0 else 0   # 0 = 보유 개수 제한 없음
 STATE_FILE = "momentum_state.json"
+
+
+# 거래소 symbolType 중 '주식·상품'으로 취급할 종류. forex(환율) 는 기본 제외
+TRADFI_TYPES = {x.strip().lower() for x in os.getenv("TRADFI_TYPES", "stock,etf,commodity").split(",") if x.strip()}
 
 
 def _strat(sid, name, window, move, mode, rearm=False, long=True, short=True, tp_net=None, sl=None,
@@ -159,6 +164,7 @@ class Bot:
     def __init__(self):
         self.universe = []          # 감시 심볼
         self.inst = {}              # symbol -> {qty_step, min_qty, tick, min_notional}
+        self.tradfi = set()         # 거래소 symbolType 으로 분류한 주식·ETF·상품 선물
         self.hist = {}              # symbol -> deque[(ts, price)]
         self.pct24 = {}             # symbol -> 거래소 24시간 변동률
         self.spread = {}            # symbol -> (매도1호가-매수1호가)/매수1호가
@@ -250,8 +256,31 @@ class Bot:
         except Exception as e:
             log.warning("시가총액 조회 실패 (%s) - 이전 값 %d개 유지", str(e)[:100], len(self.mcap))
 
+    def refresh_tradfi(self, info):
+        """거래소가 알려주는 symbolType(stock/etf/commodity/forex, 코인은 빈 값)으로 주식·상품 선물을 자동 분류해
+        ALWAYS_SYMBOLS(수동 목록)에 합친다. 이후 '주식·상품만'/'코인만' 전략과 시총·거래대금 면제에 그대로 쓰임."""
+        found = {}
+        for i in info:
+            typ = (i.get("symbolType") or "").strip().lower()
+            if typ and typ in TRADFI_TYPES and i["symbol"].endswith("USDT"):
+                found.setdefault(typ, []).append(i["symbol"])
+        auto = {sym for lst in found.values() for sym in lst}
+        if auto != self.tradfi:
+            self.tradfi = auto
+            CFG["always"] = CFG["always_manual"] | auto
+            log.info("거래소 분류 주식·상품 선물 %d개 (%s) + 수동 목록 %d개 → 주식·상품 대상 총 %d개", len(auto),
+                     ", ".join(f"{k} {len(v)}" for k, v in sorted(found.items())), len(CFG["always_manual"]), len(CFG["always"]))
+
     def refresh_universe(self):
         self.refresh_market_caps()
+        info, cursor = [], ""
+        while True:
+            r = session.get_instruments_info(category=CAT, limit=1000, cursor=cursor)["result"]
+            info += r["list"]
+            cursor = r.get("nextPageCursor") or ""
+            if not cursor:
+                break
+        self.refresh_tradfi(info)
         tick = session.get_tickers(category=CAT)["result"]["list"]
         self.turnover = {t["symbol"]: float(t.get("turnover24h") or 0) for t in tick if t["symbol"].endswith("USDT")}
         rows = [t for t in tick if t["symbol"].endswith("USDT") and "-" not in t["symbol"]
@@ -280,13 +309,6 @@ class Bot:
         if CFG["top_n"] > 0:
             rows = rows[: CFG["top_n"]]
         self.universe = [t["symbol"] for t in rows]
-        info, cursor = [], ""
-        while True:
-            r = session.get_instruments_info(category=CAT, limit=1000, cursor=cursor)["result"]
-            info += r["list"]
-            cursor = r.get("nextPageCursor") or ""
-            if not cursor:
-                break
         self.skip = set()
         for i in info:
             if i["symbol"] in self.universe:
