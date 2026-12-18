@@ -522,7 +522,7 @@ function render(s){
     s.closed.map(x=>`<tr><td>${tm(x.t)}</td><td><span class="sid">${x.sid||'?'}</span></td><td>${nm(x)}</td><td><span class="side">${x.side}</span></td><td class=r>${px(x.entry)}</td><td class=r>${px(x.exit)}</td><td class="r ${cls(x.pnl)}">${x.pnl>0?'▲':x.pnl<0?'▼':''} ${fmt(x.pnl,3)}</td><td class="r ${cls(x.pnl)}">${x.pct!=null?fmt(x.pct,2)+'%':'-'}</td><td class="r muted">${x.fee!=null?x.fee.toFixed(3):'-'}</td></tr>`).join('')+'</table>'
     :'<div class="empty">아직 청산된 거래 없음</div>';
   $('#log').innerHTML=s.log.map(l=>{const e=l.replace(/[<>&]/g,ch=>({'<':'&lt;','>':'&gt;','&':'&amp;'}[ch]));return /ERROR|Traceback/.test(l)?`<span class="e">${e}</span>`:/진입|청산|TP\/SL/.test(l)?`<span class="t">${e}</span>`:e}).join('\n')||'로그 없음';
-  const names={A:'5분 추세',B:'1분 역추세',C:'24시간 역추세',D:'30초 추세',E:'주식 24h 급등 (1회)',F:'24시간 급등',G:'24시간 상승',H:'24시간 2~10% 상승',I:'24시간 7~15% 하락',J:'시총 1조↑ 3% 하락',K:'24시간 하락 숏',L:'30초 급락 롱',N:'30초 급등 숏',O:'1분 급등 숏',P:'1분 급락 롱',Q:'24시간 양전 롱',R:'24시간 음전 숏',M:'5분 급변 되돌림 (Claude)'};
+  const names={A:'5분 추세',B:'1분 역추세',C:'24시간 역추세',D:'30초 추세',E:'주식 24h 급등 (1회)',F:'24시간 급등',G:'24시간 상승',H:'24시간 2~10% 상승',I:'24시간 7~15% 하락',J:'시총 1조↑ 3% 하락',K:'24시간 하락 숏',L:'30초 급락 롱',N:'30초 급등 숏',O:'1분 급등 숏',P:'1분 급락 롱',Q:'24시간 양전 롱',R:'24시간 음전 숏',S:'24h -0.5% 숏 (1회)',M:'5분 급변 되돌림 (Claude)'};
   const win=t=>t.window>=86400?'24시간':t.window>=60?(t.window/60)+'분':t.window+'초';
   const rule=t=>(t.rules&&t.rules.length)?t.rules.map(r=>`${win(t)} ${r}`).join('<br>'):`${win(t)} ${t.sign||'±'}${(+t.move).toFixed(t.move<1?2:1)}% → ${t.dir||''}`;
   const ids=(s.strats&&s.strats.length)?s.strats.map(t=>t.id):Object.keys(s.by_strat||{});
