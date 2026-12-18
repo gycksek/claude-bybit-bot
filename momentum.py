@@ -125,6 +125,7 @@ ALL_STRATS = [
     _strat("O", "1분 급등 숏", 60, 0.01, "revert", long=False, tp_net=0.002, sl=0.005),        # 1분 +1% → 숏(되돌림), 익절 0.2% 손절 0.5%
     _strat("P", "1분 급락 롱", 60, 0.01, "revert", short=False, tp_net=0.002, sl=0.005),       # 1분 -1% → 롱(되돌림), 익절 0.2% 손절 0.5%
     _strat("N", "30초 급등 숏", 30, 0.005, "revert", long=False, tp_net=0.002, sl=0.005),     # 30초 +0.5% → 숏(되돌림). O 보다 뒤: 1분 +1% 급등은 O 가 먼저 잡음
+    _strat("Q", "주식 양전 롱", 86400, 0.0, "trend", short=False, only_always=True, tp_net=0.005, sl=0.02),   # 주식·상품 선물 24h 양전(0% 초과) → 롱, 익절 후 양전이면 바로 재진입
     _strat("L", "30초 급락 롱", 30, 0.005, "revert", short=False, tp_net=0.002, sl=0.005),    # 30초 -0.5% → 롱(되돌림). P 보다 뒤
     # M: Claude 전략. 거래대금 5천만 USDT 이상인 유동성 큰 코인이 5분 안에 ±1.5% 급변하면 반대로(급락→롱, 급등→숏).
     #    큰 코인의 5분 급변은 되돌림이 가장 흔한 패턴. 익절 0.5%, 손절 3%, 종목당 20 USDT, 최대 20개(총 400)
@@ -371,6 +372,8 @@ class Bot:
         if abs(st["tp_net"] - CFG["tp_net"]) > 1e-9 or abs(st["sl"] - CFG["sl"]) > 1e-9:
             extra.append(f"익절 {st['tp_net'] * 100:g}% · 손절 {st['sl'] * 100:g}%")
         tail = f" ({', '.join(extra)})" if extra else ""
+        if st["move"] <= 0:   # 기준 0 = 방향만 봄 (양전/음전)
+            return ([f"양전 → {up}{tail}"] if up_on else []) + ([f"음전 → {down}{tail}"] if down_on else [])
         return ([f"+{pct}% → {up}{tail}"] if up_on else []) + ([f"-{pct}% → {down}{tail}"] if down_on else [])
 
     @staticmethod
