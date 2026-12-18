@@ -92,10 +92,11 @@ TRADFI_TYPES = {x.strip().lower() for x in os.getenv("TRADFI_TYPES", "stock,etf,
 
 def _strat(sid, name, window, move, mode, rearm=False, long=True, short=True, tp_net=None, sl=None,
            order=None, total=None, only_always=False, once=False, move_max=None, min_mcap=None, min_turnover=None,
-           coins_only=False):
+           coins_only=False, top_mcap=0):
     """전략 설정. params.env 의 STRAT_<ID>_ENABLED / _LONG / _SHORT / _ORDER_USDT / _TOTAL_USDT / _MOVE_PCT / _MOVE_MAX_PCT
     / _WINDOW_SEC / _TP_NET_PCT / _SL_PCT / _MIN_MCAP_USD(또는 _MIN_MCAP_KRW) / _ONLY_ALWAYS / _COINS_ONLY 로 개별 조정 가능.
-    only_always = 주식·상품(ALWAYS_SYMBOLS)만 대상. coins_only = 코인만(주식·상품 제외). move_max = 변동률 상한(구간 전략). min_mcap = 시총 하한 USD(주식·상품은 면제)."""
+    only_always = 주식·상품(ALWAYS_SYMBOLS)만 대상. coins_only = 코인만(주식·상품 제외). top_mcap = 시총 상위 N개 코인만.
+    mode "any" = 가격 조건 없이 대상 전부 진입 (long/short 중 켜진 방향). move_max = 변동률 상한(구간 전략). min_mcap = 시총 하한 USD(주식·상품은 면제)."""
     g = lambda k, d: os.getenv(f"STRAT_{sid}_{k}", d)
     b = lambda k, d: str(g(k, d)).strip().lower() in ("1", "true", "yes")
     order = float(g("ORDER_USDT", order if order is not None else CFG["order_usdt"]))
@@ -111,7 +112,7 @@ def _strat(sid, name, window, move, mode, rearm=False, long=True, short=True, tp
                 mode=mode, rearm=rearm, order=order, total=total, max_pos=int(total // order) if total > 0 else 0,   # 0 = 제한 없음
                 tp_net=tp_net, tp_gross=tp_net + CFG["taker_fee"] + CFG["maker_fee"], sl=sl, only_always=b("ONLY_ALWAYS", only_always),
                 once=b("ONCE", once), move_max=move_max, min_mcap=min_mcap, min_turnover=min_turnover,
-                coins_only=b("COINS_ONLY", coins_only),
+                coins_only=b("COINS_ONLY", coins_only), top_mcap=int(float(g("TOP_MCAP", top_mcap))),   # 시총 상위 N개 코인만 (0 = 조건 없음)
                 once_key=sid + (f":{g('RUN', '')}" if g("RUN", "") else ""))   # STRAT_<ID>_RUN=2 처럼 바꾸면 1회성 매수를 다시 한 번 실행   # once: 시작 후 한 번만 진입하고 끝 (1회성 매수)
 
 
@@ -139,6 +140,8 @@ ALL_STRATS = [
     _strat("T", "24h +0.5% 롱 (1회)", 86400, 0.005, "trend", short=False, tp_net=0.005, sl=0.01, once=True),  # 전 종목 24h +0.5% 이상 → 롱, 1회성
     _strat("U", "코인 24h -0.5% 숏 (1회)", 86400, 0.005, "trend", long=False, tp_net=0.005, sl=0.01, once=True,   # 코인만(주식·상품 제외) 24h -0.5% 이하 → 숏, 1회성
            coins_only=True),
+    _strat("X", "시총 상위 50 롱 (1회)", 86400, 0.0, "any", short=False, tp_net=0.005, sl=0.01, once=True,   # 시총 상위 50 코인(스테이블 제외) 전부 롱, 1회성
+           coins_only=True, top_mcap=50),
     _strat("V", "10분 양전 롱", 600, 0.0, "trend", short=False, tp_net=0.005, sl=0.01),   # 전 종목 10분 전보다 오르면(양전) 롱, 익절 0.5% 손절 1%
     _strat("W", "10분 음전 숏", 600, 0.0, "trend", long=False, tp_net=0.005, sl=0.01),    # 전 종목 10분 전보다 내리면(음전) 숏
     _strat("L", "30초 급락 롱", 30, 0.005, "revert", short=False, tp_net=0.002, sl=0.005),    # 30초 -0.5% → 롱(되돌림). P 보다 뒤
@@ -148,7 +151,9 @@ ALL_STRATS = [
 ]
 STRATS = [st for st in ALL_STRATS if st["enabled"]]
 STRAT_BY_ID = {st["id"]: st for st in ALL_STRATS}   # 꺼진 전략의 기존 포지션도 그 전략의 익절·손절로 관리
-NEED_MCAP = CFG["min_mcap_usd"] > 0 or any(st["min_mcap"] > 0 for st in STRATS)   # 시총 데이터가 필요한가
+NEED_MCAP = CFG["min_mcap_usd"] > 0 or any(st["min_mcap"] > 0 or st["top_mcap"] > 0 for st in STRATS)   # 시총 데이터가 필요한가
+# 시총 순위에서 제외할 스테이블·래핑 코인 티커
+STABLES = {x.strip().upper() for x in os.getenv("STABLE_TICKERS", "USDT,USDC,USDE,DAI,USDS,USD1,FDUSD,PYUSD,TUSD,USDD,BUSD,FRAX,USDP,RLUSD,USDG,USDY,BUIDL,USDTB,SUSDE,SUSDS,WBTC,WETH,STETH,WSTETH,WEETH,CBBTC,LBTC,WBETH,RETH").split(",") if x.strip()}
 MAX_WINDOW = max([st["window"] for st in STRATS if st["window"] < 86400] + [CFG["window_sec"]])
 CAT = "linear"
 
@@ -238,14 +243,35 @@ class Bot:
             time.sleep(1.5)
         return out
 
-    def market_cap_usd(self, symbol):
-        """바이비트 심볼 → 시총 USD. 1000PEPEUSDT 처럼 앞에 배수가 붙은 심볼은 벗겨서 찾는다."""
+    def mcap_key(self, symbol):
+        """바이비트 심볼이 시총 표의 어느 티커에 해당하는지. 1000PEPEUSDT 처럼 앞뒤에 배수가 붙은 심볼은 벗겨서 찾는다. 없으면 None."""
         base = symbol[:-4]
         base = CFG["aliases"].get(base, base)
         for cand in (base, re.sub(r"^\d+", "", base), re.sub(r"\d+$", "", base)):   # 1000PEPE, SHIB1000
             if cand in self.mcap:
-                return self.mcap[cand]
-        return 0.0
+                return cand
+        return None
+
+    def market_cap_usd(self, symbol):
+        """바이비트 심볼 → 시총 USD. 모르면 0."""
+        k = self.mcap_key(symbol)
+        return self.mcap[k] if k else 0.0
+
+    def top_mcap_symbols(self, n):
+        """감시 종목 중 시총 상위 n개 코인 (주식·상품, 스테이블·래핑 제외). 같은 코인의 배수 심볼(1000X)은 큰 쪽 하나만."""
+        seen, out = set(), []
+        for s in sorted((s for s in self.universe if s not in CFG["always"]), key=lambda s: -self.market_cap_usd(s)):
+            cap = self.market_cap_usd(s)
+            if cap <= 0:
+                break
+            key = self.mcap_key(s)
+            if key in STABLES or key in seen:
+                continue
+            seen.add(key)
+            out.append(s)
+            if len(out) >= n:
+                break
+        return set(out)
 
     def refresh_market_caps(self):
         if not NEED_MCAP:
@@ -372,6 +398,8 @@ class Bot:
     @staticmethod
     def sign_text(st):
         """감시 방향 부호: 상승만 보면 +, 하락만 보면 -, 둘 다 보면 ±."""
+        if st["mode"] == "any":
+            return ""
         up_on = st["long"] if st["mode"] == "trend" else st["short"]
         down_on = st["short"] if st["mode"] == "trend" else st["long"]
         return "±" if up_on and down_on else "+" if up_on else "-" if down_on else "×"
@@ -408,12 +436,17 @@ class Bot:
         if abs(st["tp_net"] - CFG["tp_net"]) > 1e-9 or abs(st["sl"] - CFG["sl"]) > 1e-9:
             extra.append(f"익절 {st['tp_net'] * 100:g}% · 손절 {st['sl'] * 100:g}%")
         tail = f" ({', '.join(extra)})" if extra else ""
+        if st["mode"] == "any":   # 가격 조건 없음
+            what = f"시총 상위 {st['top_mcap']}" if st.get("top_mcap") else "대상 전부"
+            return [f"{what} → {'롱' if st['long'] else '숏'}{tail}"]
         if st["move"] <= 0:   # 기준 0 = 방향만 봄 (양전/음전)
             return ([f"양전 → {up}{tail}"] if up_on else []) + ([f"음전 → {down}{tail}"] if down_on else [])
         return ([f"+{pct}% → {up}{tail}"] if up_on else []) + ([f"-{pct}% → {down}{tail}"] if down_on else [])
 
     @staticmethod
     def dir_text(st):
+        if st["mode"] == "any":
+            return "·".join((["롱"] if st["long"] else []) + (["숏"] if st["short"] else [])) or "비활성"
         up, down = ("롱", "숏") if st["mode"] == "trend" else ("숏", "롱")
         parts = ([f"오르면 {up}"] if (st["long"] if up == "롱" else st["short"]) else []) + \
                 ([f"내리면 {down}"] if (st["long"] if down == "롱" else st["short"]) else [])
@@ -427,6 +460,8 @@ class Bot:
     @staticmethod
     def signal(st, chg):
         """전략 기준 충족 시 진입 방향(Buy/Sell), 아니면 None."""
+        if st["mode"] == "any":   # 가격 조건 없음: 켜진 방향으로 진입
+            return "Buy" if st["long"] else "Sell" if st["short"] else None
         if not Bot.in_band(st, chg) or chg == 0:   # 변동 0 은 양전도 음전도 아님 (장 마감 중 주식 선물 등)
             return None
         up = chg > 0
@@ -785,9 +820,20 @@ class Bot:
                 break
             held = sum(1 for s, sid in self.owner.items() if sid == st["id"] and s in positions)
             slots = st["max_pos"] - held if st["max_pos"] else 10 ** 6   # max_pos 0 = 제한 없음
+            top = None
+            if st["top_mcap"]:
+                if not self.mcap:
+                    if int(now) % 300 < CFG["poll_sec"]:
+                        log.warning("전략 %s: 시총 데이터가 아직 없음 - 받을 때까지 대기", st["id"])
+                    continue   # 1회성이어도 소진하지 않음
+                top = self.top_mcap_symbols(st["top_mcap"])
             cands = []
             for s in self.universe:
+                if top is not None and s not in top:
+                    continue
                 chg = self.change(s, st["window"])
+                if st["mode"] == "any" and chg is None:
+                    chg = 0.0   # 가격 조건 없는 전략은 변동률 없이도 진입
                 key = f"{st['id']}:{s}"
                 if st["rearm"] and key in self.disarmed and not self.in_band(st, chg):
                     self.disarmed.pop(key, None)       # 신호가 꺼짐 → 다음 신호부터 재진입 허용
