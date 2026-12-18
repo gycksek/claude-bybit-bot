@@ -37,7 +37,8 @@ LOG_FILE = os.path.join(BOT_DIR, "bot.log")
 CAT = "linear"
 
 SETTINGS_KEYS = ["NEW_ENTRIES", "ORDER_USDT", "TOTAL_USDT", "MOVE_PCT", "WINDOW_MIN", "TP_NET_PCT", "SL_PCT",
-                 "MAX_DAILY_LOSS_USDT", "TOP_N", "COOLDOWN_MIN", "MAX_HOLD_MIN", "DRY_RUN", "BYBIT_TESTNET"]
+                 "MAX_DAILY_LOSS_USDT", "TOP_N", "COOLDOWN_MIN", "MAX_HOLD_MIN", "DRY_RUN", "BYBIT_TESTNET",
+                 "MIN_TURNOVER_USDT", "MAX_SIDE_EXPOSURE_PCT", "PORTFOLIO_STOP_PCT", "LOSS_COOLDOWN_MIN"]
 
 session = None
 if not DEMO:
@@ -86,9 +87,9 @@ def bot_state():
     try:
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "momentum_state.json"), encoding="utf-8") as f:
             st = json.load(f)
-        return dict(strats=st.get("strats", []), owner=st.get("owner", {}), tags=st.get("closed_tags", []))
+        return dict(strats=st.get("strats", []), owner=st.get("owner", {}), tags=st.get("closed_tags", []), halted_until=st.get("halted_until", 0))
     except Exception:
-        return dict(strats=[], owner={}, tags=[])
+        return dict(strats=[], owner={}, tags=[], halted_until=0)
 
 
 def tag_closed(closed, tags):
@@ -376,7 +377,7 @@ def state():
             if c["t"] >= day0:
                 d["today"] += c["pnl"]; d["today_n"] += 1
         data = dict(
-            themes=th, stock_perps=sp, strats=bs["strats"], by_strat=by, held_by={k: sum(1 for p in positions if p.get("sid") == k) for k in set(by) | {t["id"] for t in bs["strats"]}},
+            themes=th, stock_perps=sp, strats=bs["strats"], by_strat=by, halted_until=bs.get("halted_until", 0), held_by={k: sum(1 for p in positions if p.get("sid") == k) for k in set(by) | {t["id"] for t in bs["strats"]}},
             now=int(time.time() * 1000), page_rev=PAGE_REV, bot="running" if DEMO else bot_status(), settings=settings(), errors=errors,
             balance=bal, positions=positions, closed=closed[-30:][::-1],
             today_pnl=sum(c["pnl"] for c in today), week_pnl=sum(c["pnl"] for c in closed),
@@ -465,7 +466,7 @@ const nm=o=>{const t=o.symbol.replace(/USDT$/,'');return `<b>${o.name||t}</b>`+(
 function render(s){
   const st=$('#status');st.className='chip '+(s.bot==='active'||s.bot==='running'?'status-run':s.bot==='unknown'?'status-unk':'status-stop');
   st.innerHTML=`<span class="dot"></span><b>${s.bot==='active'||s.bot==='running'?'봇 가동 중':s.bot==='unknown'?'상태 불명':'봇 중지됨'}</b>`;
-  const c=s.settings;$('#cfg').innerHTML=`전략 <b>${(s.strats||[]).length||1}개</b> · 종목당 <b>${c.ORDER_USDT}</b> USDT · 전략별 한도 <b>${+c.TOTAL_USDT>0?c.TOTAL_USDT+' USDT':'없음'}</b> · 익절 <b>${c.TP_NET_PCT}%</b> · 손절 <b>${c.SL_PCT}%</b>${c.DRY_RUN==='true'?' · <b>모의</b>':''}${String(c.NEW_ENTRIES||'true').toLowerCase()==='false'?' · <b style="color:var(--red,#c0392b)">신규 진입 중단 (보유분만 관리)</b>':''}`;
+  const c=s.settings;$('#cfg').innerHTML=`전략 <b>${(s.strats||[]).length||1}개</b> · 종목당 <b>${c.ORDER_USDT}</b> USDT · 전략별 한도 <b>${+c.TOTAL_USDT>0?c.TOTAL_USDT+' USDT':'없음'}</b> · 익절 <b>${c.TP_NET_PCT}%</b> · 손절 <b>${c.SL_PCT}%</b>${c.DRY_RUN==='true'?' · <b>모의</b>':''}${String(c.NEW_ENTRIES||'true').toLowerCase()==='false'?' · <b style="color:var(--red,#c0392b)">신규 진입 중단 (보유분만 관리)</b>':''}${+c.MAX_SIDE_EXPOSURE_PCT>0?` · 방향별 노출 <b>${c.MAX_SIDE_EXPOSURE_PCT}%</b>`:''}${+c.PORTFOLIO_STOP_PCT>0?` · 포트폴리오 손절 <b>-${c.PORTFOLIO_STOP_PCT}%</b>`:''}${+c.MIN_TURNOVER_USDT>0?` · 거래대금 <b>${Math.round(+c.MIN_TURNOVER_USDT/1e6)}M+</b>`:''}${s.halted_until*1000>s.now?' · <b style="color:var(--red,#c0392b)">포트폴리오 손절 발동 · UTC 자정까지 진입 중단</b>':''}`;
   $('#upd').textContent='갱신 '+new Date(s.now).toLocaleTimeString('ko-KR',{hour12:false})+' · 버전 '+(s.version||'-');
   $('#errors').innerHTML=s.errors.map(e=>`<div class="err">⚠ ${e}</div>`).join('');
   const b=s.balance,maxPos=(s.strats&&s.strats.length)?(s.strats.every(t=>t.max_pos)?s.strats.reduce((a,t)=>a+t.max_pos,0):0):(+c.TOTAL_USDT>0?Math.floor(+c.TOTAL_USDT/ +c.ORDER_USDT):0);

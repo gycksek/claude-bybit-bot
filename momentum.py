@@ -71,7 +71,9 @@ CFG = dict(
     aliases=dict(x.strip().upper().split(":", 1) for x in os.getenv("SYMBOL_ALIASES", "").split(",") if ":" in x),         # 1호가 간격이 이보다 넓으면 진입 안 함 (얇은 호가 = 미끄러짐)
     max_daily_loss=envf("MAX_DAILY_LOSS_USDT", 50),
     top_n=int(envf("TOP_N", 0)),                          # 0 = 전 종목
-    min_turnover=envf("MIN_TURNOVER_USDT", 0),
+    min_turnover=envf("MIN_TURNOVER_USDT", 0),            # 24h 거래대금 하한 (주식·상품 ALWAYS 는 면제)
+    max_side_pct=envf("MAX_SIDE_EXPOSURE_PCT", 0),         # 롱·숏 각각 포지션 금액 합계 ≤ 계좌 자산의 N%. 0 = 제한 없음
+    port_stop_pct=envf("PORTFOLIO_STOP_PCT", 0),           # 미실현 손실 합계가 자산의 N% 를 넘으면 전부 청산 후 그날 중단. 0 = 끔
     poll_sec=int(envf("POLL_SEC", 10)),
     entries=env_bool("NEW_ENTRIES", True),               # false = 신규 진입 중단, 보유 포지션(익절·손절)만 관리
     allow_long=env_bool("ALLOW_LONG", True),
@@ -155,6 +157,8 @@ class Bot:
         self.sim_pnl = {}           # DRY_RUN 일별 손익 {date: pnl}
         self.universe_at = 0
         self.mcap = {}              # 코인 티커(예: BTC) -> 시가총액 USD (CoinGecko, 1시간마다)
+        self.halted_until = 0       # 포트폴리오 손절 발동 후 신규 진입 중단 시각(UTC 자정)
+        self._equity = (0.0, 0.0)   # (조회 시각, 계좌 자산 USDT)
         self.load_state()
 
     # ---------- 상태 ----------
@@ -171,13 +175,14 @@ class Bot:
             self.disarmed = st.get("disarmed", {})
             self.closed_tags = st.get("closed_tags", [])
             self.once_done = set(st.get("once_done", []))
+            self.halted_until = st.get("halted_until", 0)
             log.info("상태 복원: 포지션 소유 %d개, 가상포지션 %d개", len(self.owner), len(self.sim))
 
     def save_state(self):
         tmp = STATE_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(dict(cooldown=self.cooldown, sim=self.sim, sim_pnl=self.sim_pnl, owner=self.owner, blocked=sorted(self.blocked), mcap=self.mcap,
-                           disarmed=self.disarmed, closed_tags=self.closed_tags[-5000:], once_done=sorted(self.once_done),
+                           disarmed=self.disarmed, closed_tags=self.closed_tags[-5000:], once_done=sorted(self.once_done), halted_until=self.halted_until,
                            strats=[dict(id=t["id"], name=t["name"], window=t["window"], move=t["move"] * 100,
                                         mode=t["mode"], order=t["order"], total=t["total"], max_pos=t["max_pos"],
                                         dir=Bot.dir_text(t), sign=Bot.sign_text(t), rules=Bot.rule_lines(t))
@@ -231,7 +236,7 @@ class Bot:
         self.refresh_market_caps()
         tick = session.get_tickers(category=CAT)["result"]["list"]
         rows = [t for t in tick if t["symbol"].endswith("USDT") and "-" not in t["symbol"]
-                and float(t.get("turnover24h") or 0) >= CFG["min_turnover"]]
+                and (float(t.get("turnover24h") or 0) >= CFG["min_turnover"] or t["symbol"] in CFG["always"])]
         if CFG["min_mcap_usd"] > 0:
             min_usd = CFG["min_mcap_usd"]
             if not self.mcap:
@@ -391,7 +396,7 @@ class Bot:
             for p in r["list"]:
                 if float(p["size"]) > 0:
                     out[p["symbol"]] = dict(side=p["side"], size=p["size"], entry=float(p["avgPrice"]),
-                                            tp=p.get("takeProfit") or "", sl=p.get("stopLoss") or "",
+                                            tp=p.get("takeProfit") or "", sl=p.get("stopLoss") or "", upl=float(p.get("unrealisedPnl") or 0),
                                             opened=int(p.get("createdTime") or p.get("updatedTime") or 0) / 1000)
             cursor = r.get("nextPageCursor") or ""
             if not cursor:
@@ -579,6 +584,36 @@ class Bot:
             self.after_loss(s, reason)
         self.save_state()
 
+    def equity(self):
+        """계좌 총자산 USDT (60초 캐시). 조회 실패 시 이전 값."""
+        if CFG["dry_run"]:
+            return envf("DRY_EQUITY_USDT", 1000)
+        t, v = self._equity
+        if time.time() - t < 60:
+            return v
+        try:
+            r = session.get_wallet_balance(accountType="UNIFIED")["result"]["list"][0]
+            v = float(r.get("totalEquity") or 0)
+            self._equity = (time.time(), v)
+        except Exception as e:
+            log.warning("자산 조회 실패 (%s) - 이전 값 %.1f 사용", str(e)[:80], v)
+        return v
+
+    def close_all(self, positions, prices, reason):
+        for s, pos in list(positions.items()):
+            px = prices.get(s)
+            if px is None or (not CFG["dry_run"] and s not in self.inst):
+                continue
+            try:
+                self.close(s, pos, px, reason)
+            except Exception as e:
+                log.warning("%s 청산 실패: %s", s, str(e)[:120])
+
+    @staticmethod
+    def next_utc_midnight(now):
+        d = datetime.fromtimestamp(now, timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        return d.timestamp() + 86400
+
     # ---------- 루프 ----------
     def step(self):
         tick = None
@@ -649,6 +684,30 @@ class Bot:
             if CFG["max_hold_sec"] > 0 and pos["opened"] and now - pos["opened"] > CFG["max_hold_sec"]:
                 self.close(s, pos, px, "보유시간 초과")
 
+        # 포트폴리오 손절: 미실현 손실 합계가 자산의 N% 를 넘으면 전부 정리하고 UTC 자정까지 신규 진입 중단
+        eq = self.equity() if (CFG["port_stop_pct"] > 0 or CFG["max_side_pct"] > 0) else 0.0
+        if CFG["port_stop_pct"] > 0 and eq > 0 and positions:
+            total_upl = sum(p.get("upl", 0.0) for p in positions.values())
+            if total_upl <= -CFG["port_stop_pct"] / 100 * eq:
+                self.halted_until = self.next_utc_midnight(now)
+                log.warning("포트폴리오 손절 발동: 미실현 %.2f USDT (자산 %.1f 의 %.1f%%) - %d개 전부 청산, UTC 자정까지 신규 진입 중단",
+                            total_upl, eq, total_upl / eq * 100, len(positions))
+                self.close_all(positions, prices, "포트폴리오 손절")
+                self.save_state()
+                return
+        if now < self.halted_until:
+            if int(now) % 600 < CFG["poll_sec"]:
+                log.warning("포트폴리오 손절 후 중단 중 - UTC 자정까지 신규 진입 없음")
+            return
+        # 롱·숏 각각 포지션 금액 한도 (계좌 자산 대비)
+        room = {"Buy": float("inf"), "Sell": float("inf")}
+        if CFG["max_side_pct"] > 0 and eq > 0:
+            cap = CFG["max_side_pct"] / 100 * eq
+            used = {"Buy": 0.0, "Sell": 0.0}
+            for p in positions.values():
+                used[p["side"]] = used.get(p["side"], 0.0) + p["entry"] * float(p["size"])
+            room = {k: cap - used[k] for k in used}
+
         # 신규 진입
         if not CFG["entries"]:
             if int(now) % 1800 < CFG["poll_sec"]:
@@ -685,6 +744,8 @@ class Bot:
                 side = self.signal(st, chg)
                 if side and self.spread.get(s, 0.0) > CFG["max_spread"]:
                     continue   # 호가가 얇은 종목은 미끄러짐이 커서 건너뜀
+                if side and room[side] < st["order"]:
+                    continue   # 그 방향 노출 한도 도달
                 if side:
                     cands.append((abs(chg), s, side, chg))
             cands.sort(reverse=True)
@@ -693,9 +754,12 @@ class Bot:
                 self.save_state()
                 log.info("전략 %s 1회 실행: 조건 충족 %d개 → 진입 시도 %d개. 이후 새 진입 없음, 보유분만 관리", st["id"], len(cands), min(len(cands), max(0, slots)))
             for _, s, side, chg in cands[:max(0, slots)]:
+                if room[side] < st["order"]:
+                    continue
                 taken.add(s)
                 try:
                     self.enter(s, side, prices[s], f"{st['name']} {chg:+.2%}", st)
+                    room[side] -= st["order"]
                 except Exception as e:
                     msg = str(e)
                     if "110132" in msg or "region" in msg.lower():
@@ -730,6 +794,9 @@ class Bot:
                      " [주식·상품만]" if st["only_always"] else "",
                      f" [시총 {self.mcap_text(st['min_mcap'])} 이상, 주식·상품 면제]" if st["min_mcap"] else "",
                      " (신호 재점등 시 재진입)" if st["rearm"] else "")
+        log.info("위험 관리: 거래대금 하한 %.0fM USDT, 방향별 노출 한도 %s, 포트폴리오 손절 %s, 일일 손실 한도 %.0f USDT",
+                 CFG["min_turnover"] / 1e6, f"자산의 {CFG['max_side_pct']:g}%" if CFG["max_side_pct"] > 0 else "없음",
+                 f"미실현 -{CFG['port_stop_pct']:g}%" if CFG["port_stop_pct"] > 0 else "없음", CFG["max_daily_loss"])
         if not CFG["entries"]:
             log.warning("NEW_ENTRIES=false: 신규 진입 중단. 보유 포지션의 익절·손절만 관리합니다")
         self.save_state()   # 전략 정보를 대시보드가 바로 읽을 수 있게 시작 즉시 기록
