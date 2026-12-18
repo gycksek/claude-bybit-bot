@@ -318,7 +318,8 @@ def coin_names():
 
 
 _types = {"t": 0, "data": {}}
-KIND_KO = {"": "코인", "stock": "주식", "etf": "ETF", "commodity": "상품", "forex": "환율"}
+KIND_KO = {"": "코인", "stock": "주식", "etf": "ETF", "commodity": "상품", "forex": "환율",
+           "innovation": "코인(혁신존)"}   # 혁신존 = 바이비트가 신규 상장·소형·고변동으로 분류한 코인
 
 
 def symbol_kinds():
@@ -345,7 +346,8 @@ def kind_text(symbol, kinds):
         return "주식" if symbol[:-4] in STOCK_NAMES else "코인"
     if symbol not in kinds:
         return "주식" if symbol[:-4] in STOCK_NAMES else "코인"
-    return KIND_KO.get(kinds[symbol], kinds[symbol])
+    k = kinds[symbol]
+    return KIND_KO.get(k, "코인" if k not in ("stock", "etf", "commodity", "forex") else k)   # 모르는 분류값은 코인으로
 
 
 def display_name(symbol, names):
@@ -536,7 +538,7 @@ const dur=ms=>{const m=Math.floor(ms/60000);return m<60?m+'분':Math.floor(m/60)
 const cls=v=>v>0?'up':v<0?'down':'';
 function tile(l,v,d,c){return `<div class="tile"><div class="l">${l}</div><div class="v ${c||''}">${v}</div>${d?`<div class="d">${d}</div>`:''}</div>`}
 const nm=o=>{const t=o.symbol.replace(/USDT$/,'');return `<b>${o.name||t}</b>`+(o.name&&o.name!==t?` <span class=muted>${t}</span>`:'')};
-const kd=o=>o.kind?`<span class="kind ${o.kind==='코인'?'k-coin':'k-stock'}">${o.kind}</span>`:'';
+const kd=o=>o.kind?`<span class="kind ${o.kind.startsWith('코인')?'k-coin':'k-stock'}">${o.kind}</span>`:'';
 function render(s){
   const st=$('#status');st.className='chip '+(s.bot==='active'||s.bot==='running'?'status-run':s.bot==='unknown'?'status-unk':'status-stop');
   st.innerHTML=`<span class="dot"></span><b>${s.bot==='active'||s.bot==='running'?'봇 가동 중':s.bot==='unknown'?'상태 불명':'봇 중지됨'}</b>`;
