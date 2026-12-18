@@ -445,8 +445,14 @@ class Bot:
         if CFG["dry_run"]:
             return self.sim_pnl.get(today, 0.0)
         start = int(datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000)
-        res = session.get_closed_pnl(category=CAT, startTime=start, limit=100)["result"]["list"]
-        return sum(float(r["closedPnl"]) for r in res)
+        total, cursor = 0.0, ""
+        for _ in range(30):   # 하루 100건 넘을 수 있으니 끝까지 읽음
+            r = session.get_closed_pnl(category=CAT, startTime=start, limit=100, cursor=cursor)["result"]
+            total += sum(float(x["closedPnl"]) for x in r["list"])
+            cursor = r.get("nextPageCursor") or ""
+            if not cursor:
+                break
+        return total
 
     def last_price(self, s):
         try:
