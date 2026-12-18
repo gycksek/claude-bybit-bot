@@ -742,8 +742,8 @@ class Bot:
             if int(now) % 1800 < CFG["poll_sec"]:
                 log.info("NEW_ENTRIES=false - 신규 진입 중단 중, 보유 %d개만 관리", len(positions))
             return
-        pnl = self.daily_pnl()
-        if pnl <= -CFG["max_daily_loss"]:
+        pnl = self.daily_pnl() if CFG["max_daily_loss"] > 0 else 0.0   # 한도 0 = 제한 없음
+        if CFG["max_daily_loss"] > 0 and pnl <= -CFG["max_daily_loss"]:
             if int(now) % 600 < CFG["poll_sec"]:
                 log.warning("일일 손실 한도 도달 (%.2f USDT) - 신규 진입 중단", pnl)
             return
@@ -827,9 +827,10 @@ class Bot:
                      " [주식·상품만]" if st["only_always"] else (" [코인만]" if st["coins_only"] else ""),
                      f" [시총 {self.mcap_text(st['min_mcap'])} 이상, 주식·상품 면제]" if st["min_mcap"] else "",
                      " (신호 재점등 시 재진입)" if st["rearm"] else "")
-        log.info("위험 관리: 거래대금 하한 %.0fM USDT, 방향별 노출 한도 %s, 포트폴리오 손절 %s, 일일 손실 한도 %.0f USDT",
+        log.info("위험 관리: 거래대금 하한 %.0fM USDT, 방향별 노출 한도 %s, 포트폴리오 손절 %s, 일일 손실 한도 %s",
                  CFG["min_turnover"] / 1e6, f"자산의 {CFG['max_side_pct']:g}%" if CFG["max_side_pct"] > 0 else "없음",
-                 f"미실현 -{CFG['port_stop_pct']:g}%" if CFG["port_stop_pct"] > 0 else "없음", CFG["max_daily_loss"])
+                 f"미실현 -{CFG['port_stop_pct']:g}%" if CFG["port_stop_pct"] > 0 else "없음",
+                 f"{CFG['max_daily_loss']:.0f} USDT" if CFG["max_daily_loss"] > 0 else "없음")
         if not CFG["entries"]:
             log.warning("NEW_ENTRIES=false: 신규 진입 중단. 보유 포지션의 익절·손절만 관리합니다")
         self.save_state()   # 전략 정보를 대시보드가 바로 읽을 수 있게 시작 즉시 기록
