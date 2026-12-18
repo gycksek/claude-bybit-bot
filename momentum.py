@@ -123,7 +123,8 @@ ALL_STRATS = [
            min_mcap=1e12 / envf("USDKRW", 1430)),
     _strat("K", "24시간 하락 숏", 86400, 0.03, "trend", rearm=True, long=False),             # 전 종목 24h -3% → 숏
     _strat("L", "30초 급락 롱", 30, 0.005, "revert", short=False, tp_net=0.002, sl=0.005),    # 30초 -0.5% → 롱(되돌림), 익절 0.2% 손절 0.5%
-    _strat("N", "30초 급등 숏", 30, 0.005, "revert", long=False, tp_net=0.002, sl=0.005),     # 30초 +0.5% → 숏(되돌림), 익절 0.2% 손절 0.5%
+    _strat("O", "1분 급등 숏", 60, 0.01, "revert", long=False, tp_net=0.002, sl=0.005),        # 1분 +1% → 숏(되돌림), 익절 0.2% 손절 0.5%
+    _strat("N", "30초 급등 숏", 30, 0.005, "revert", long=False, tp_net=0.002, sl=0.005),     # 30초 +0.5% → 숏(되돌림). O 보다 뒤: 1분 +1% 급등은 O 가 먼저 잡음
     # M: Claude 전략. 거래대금 5천만 USDT 이상인 유동성 큰 코인이 5분 안에 ±1.5% 급변하면 반대로(급락→롱, 급등→숏).
     #    큰 코인의 5분 급변은 되돌림이 가장 흔한 패턴. 익절 0.5%, 손절 3%, 종목당 20 USDT, 최대 20개(총 400)
     _strat("M", "5분 급변 되돌림 (Claude)", 300, 0.015, "revert", tp_net=0.005, sl=0.03, total=400, min_turnover=5e7),
