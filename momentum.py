@@ -869,7 +869,10 @@ class Bot:
             return
         taken = set(positions)
         self.no_margin = False
-        for st in STRATS:
+        # 진입 순서를 매 틱 돌려가며 바꿈 (X→V→W, V→W→X, W→X→V …). 잔고가 모자랄 때 앞 전략만 계속 사고 뒤 전략이 굶는 것을 막음
+        self.rotate = (getattr(self, "rotate", -1) + 1) % max(1, len(STRATS))
+        order = STRATS[self.rotate:] + STRATS[:self.rotate]
+        for st in order:
             if st["once"] and st["once_key"] in self.once_done:
                 continue
             if self.no_margin:
