@@ -72,6 +72,7 @@ CFG = dict(
     top_n=int(envf("TOP_N", 0)),                          # 0 = 전 종목
     min_turnover=envf("MIN_TURNOVER_USDT", 0),
     poll_sec=int(envf("POLL_SEC", 10)),
+    entries=env_bool("NEW_ENTRIES", True),               # false = 신규 진입 중단, 보유 포지션(익절·손절)만 관리
     allow_long=env_bool("ALLOW_LONG", True),
     allow_short=env_bool("ALLOW_SHORT", True),
 )
@@ -647,6 +648,10 @@ class Bot:
                 self.close(s, pos, px, "보유시간 초과")
 
         # 신규 진입
+        if not CFG["entries"]:
+            if int(now) % 1800 < CFG["poll_sec"]:
+                log.info("NEW_ENTRIES=false - 신규 진입 중단 중, 보유 %d개만 관리", len(positions))
+            return
         pnl = self.daily_pnl()
         if pnl <= -CFG["max_daily_loss"]:
             if int(now) % 600 < CFG["poll_sec"]:
@@ -723,6 +728,8 @@ class Bot:
                      " [주식·상품만]" if st["only_always"] else "",
                      f" [시총 {self.mcap_text(st['min_mcap'])} 이상, 주식·상품 면제]" if st["min_mcap"] else "",
                      " (신호 재점등 시 재진입)" if st["rearm"] else "")
+        if not CFG["entries"]:
+            log.warning("NEW_ENTRIES=false: 신규 진입 중단. 보유 포지션의 익절·손절만 관리합니다")
         self.save_state()   # 전략 정보를 대시보드가 바로 읽을 수 있게 시작 즉시 기록
         while True:
             t0 = time.time()
