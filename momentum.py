@@ -90,6 +90,8 @@ HIST_FILE = "momentum_hist.json"   # 단기 가격 기록. 재시작해도 30초
 
 # 거래소 symbolType 중 '주식·상품'으로 취급할 종류. forex(환율) 는 기본 제외
 TRADFI_TYPES = {x.strip().lower() for x in os.getenv("TRADFI_TYPES", "stock,etf,commodity").split(",") if x.strip()}
+# 거래 대상에서 아예 빼는 symbolType (innovation = 바이비트 혁신존: 신규 상장·소형·고변동 코인). 비우면 제외 없음
+EXCLUDE_TYPES = {x.strip().lower() for x in os.getenv("EXCLUDE_SYMBOL_TYPES", "innovation").split(",") if x.strip()}
 
 
 def _strat(sid, name, window, move, mode, rearm=False, long=True, short=True, tp_net=None, sl=None,
@@ -184,6 +186,7 @@ class Bot:
         self.inst = {}              # symbol -> {qty_step, min_qty, tick, min_notional}
         self.tradfi = set()         # 거래소 symbolType 으로 분류한 주식·ETF·상품 선물
         self.underlying = {}        # 주식 선물 심볼 -> 기초자산 티커 (거래소 underlyingTicker)
+        self.excluded = set()       # 거래 대상에서 뺀 심볼 (혁신존 등). 기존 포지션은 계속 관리
         self.hist_saved = 0.0
         self.opened_at = {}         # symbol -> 봇이 진입한 시각. 거래소 createdTime 은 그 종목을 처음 거래한 시각이라 재진입 때 틀림
         self.hist = {}              # symbol -> deque[(ts, price)]
@@ -334,12 +337,18 @@ class Bot:
         """거래소가 알려주는 symbolType(stock/etf/commodity/forex, 코인은 빈 값)으로 주식·상품 선물을 자동 분류해
         ALWAYS_SYMBOLS(수동 목록)에 합친다. 이후 '주식·상품만'/'코인만' 전략과 시총·거래대금 면제에 그대로 쓰임."""
         found = {}
+        excluded = set()
         for i in info:
             typ = (i.get("symbolType") or "").strip().lower()
+            if typ in EXCLUDE_TYPES and i["symbol"].endswith("USDT"):
+                excluded.add(i["symbol"])
             if typ and typ in TRADFI_TYPES and i["symbol"].endswith("USDT"):
                 found.setdefault(typ, []).append(i["symbol"])
                 und = (i.get("underlyingTicker") or i.get("baseCoin") or i["symbol"][:-4]).upper()
                 self.underlying[i["symbol"]] = und.replace(".", "").replace("-", "")   # BRK.B → BRKB
+        if excluded != self.excluded:
+            self.excluded = excluded
+            log.info("거래 제외 종목 %d개 (분류 %s: 혁신존 등). 보유 중이면 익절·손절만 관리", len(excluded), ",".join(sorted(EXCLUDE_TYPES)))
         auto = {sym for lst in found.values() for sym in lst}
         if auto != self.tradfi:
             self.tradfi = auto
@@ -359,7 +368,7 @@ class Bot:
         self.refresh_tradfi(info)
         tick = session.get_tickers(category=CAT)["result"]["list"]
         self.turnover = {t["symbol"]: float(t.get("turnover24h") or 0) for t in tick if t["symbol"].endswith("USDT")}
-        rows = [t for t in tick if t["symbol"].endswith("USDT") and "-" not in t["symbol"]
+        rows = [t for t in tick if t["symbol"].endswith("USDT") and "-" not in t["symbol"] and t["symbol"] not in self.excluded
                 and (float(t.get("turnover24h") or 0) >= CFG["min_turnover"] or t["symbol"] in CFG["always"])]
         if CFG["min_mcap_usd"] > 0:
             min_usd = CFG["min_mcap_usd"]
@@ -386,8 +395,9 @@ class Bot:
             rows = rows[: CFG["top_n"]]
         self.universe = [t["symbol"] for t in rows]
         self.skip = set()
+        want = set(self.universe) | set(self.owner)   # 감시 종목 + 보유 중인 종목(제외 분류로 빠졌어도 익절·손절은 계속 관리)
         for i in info:
-            if i["symbol"] in self.universe:
+            if i["symbol"] in want:
                 lf, pf = i["lotSizeFilter"], i["priceFilter"]
                 self.inst[i["symbol"]] = dict(qty_step=lf["qtyStep"], min_qty=lf["minOrderQty"],
                                               tick=pf["tickSize"],
