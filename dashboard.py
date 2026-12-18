@@ -226,7 +226,9 @@ def fetch_demo():
     positions = [dict(symbol="SOLUSDT", sid="A", side="롱", size="0.14", entry=142.10, mark=142.45, upl=0.049, upl_pct=0.25,
                       tp="142.683", sl="140.679", opened=now - 14 * 60_000),
                  dict(symbol="PEPEUSDT", sid="D", side="숏", size="1800000", entry=0.00001112, mark=0.00001119, upl=-0.126,
-                      upl_pct=-0.63, tp="0.00001107", sl="0.00001123", opened=now - 3 * 60_000)]
+                      upl_pct=-0.63, tp="0.00001107", sl="0.00001123", opened=now - 3 * 60_000),
+                 dict(symbol="NVDAUSDT", sid="X", side="롱", size="0.11", entry=182.40, mark=182.95, upl=0.061, upl_pct=0.30,
+                      tp="183.45", sl="180.58", opened=now - 41 * 60_000)]
     bal = dict(equity=101.84, wallet=101.92, upl=-0.077, avail=61.5)
     return bal, positions, closed, []
 
@@ -315,6 +317,37 @@ def coin_names():
     return _names["data"] or out
 
 
+_types = {"t": 0, "data": {}}
+KIND_KO = {"": "코인", "stock": "주식", "etf": "ETF", "commodity": "상품", "forex": "환율"}
+
+
+def symbol_kinds():
+    """심볼 → 종류 (거래소 symbolType: 코인은 빈 값, stock/etf/commodity/forex). 1시간 캐시."""
+    if time.time() - _types["t"] < 3600:
+        return _types["data"]
+    out, cursor = {}, ""
+    try:
+        for _ in range(20):
+            r = session.get_instruments_info(category=CAT, limit=1000, cursor=cursor)["result"]
+            for i in r["list"]:
+                out[i["symbol"]] = (i.get("symbolType") or "").strip().lower()
+            cursor = r.get("nextPageCursor") or ""
+            if not cursor:
+                break
+        _types.update(t=time.time(), data=out)
+    except Exception:
+        _types["t"] = time.time() - 3000   # 10분 뒤 재시도
+    return _types["data"] or out
+
+
+def kind_text(symbol, kinds):
+    if DEMO:
+        return "주식" if symbol[:-4] in STOCK_NAMES else "코인"
+    if symbol not in kinds:
+        return "주식" if symbol[:-4] in STOCK_NAMES else "코인"
+    return KIND_KO.get(kinds[symbol], kinds[symbol])
+
+
 def display_name(symbol, names):
     """심볼 → 표시 이름. 주식·상품은 한국어, 코인은 CoinGecko 이름, 모르면 티커."""
     import re
@@ -372,10 +405,13 @@ def state():
         day0 = int(now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000)
         bs = bot_state()
         names = {} if DEMO else coin_names()
+        kinds = {} if DEMO else symbol_kinds()
         for p in positions:
             p["name"] = display_name(p["symbol"], names)
+            p["kind"] = kind_text(p["symbol"], kinds)
         for c in closed:
             c["name"] = display_name(c["symbol"], names)
+            c["kind"] = kind_text(c["symbol"], kinds)
         if DEMO:
             th, th_err = [dict(ticker=t, name=n, px=100.0, chg=c) for t, n, c in [
                 ("SMH", "반도체", 3.1), ("BOTZ", "AI·로봇", 2.4), ("URA", "우라늄", 1.9), ("XLK", "기술", 1.2), ("ITA", "방산", 0.8),
@@ -465,6 +501,8 @@ tr:last-child td{border-bottom:0}td.r,th.r{text-align:right}
 .sub{font-size:12px;color:var(--ink2);margin:2px 0 4px}
 .sid{display:inline-block;min-width:20px;text-align:center;padding:1px 6px;border-radius:6px;background:rgba(51,140,237,.18);color:#8fc1f5;font-weight:600;font-size:12px}
 .side{display:inline-block;padding:1px 7px;border-radius:4px;font-size:12px;border:1px solid var(--border)}
+.kind{display:inline-block;padding:1px 7px;border-radius:4px;font-size:12px;border:1px solid var(--border);color:var(--muted)}
+.k-stock{color:#8fb8ff;border-color:#2f4a73}.k-coin{color:#e0b85a;border-color:#5a4a22}
 .empty{color:var(--ink2);padding:14px 8px;font-size:13px}
 .err{color:var(--down);font-size:12px;margin:6px 0}
 #chart{width:100%;height:200px;display:block}
@@ -498,6 +536,7 @@ const dur=ms=>{const m=Math.floor(ms/60000);return m<60?m+'분':Math.floor(m/60)
 const cls=v=>v>0?'up':v<0?'down':'';
 function tile(l,v,d,c){return `<div class="tile"><div class="l">${l}</div><div class="v ${c||''}">${v}</div>${d?`<div class="d">${d}</div>`:''}</div>`}
 const nm=o=>{const t=o.symbol.replace(/USDT$/,'');return `<b>${o.name||t}</b>`+(o.name&&o.name!==t?` <span class=muted>${t}</span>`:'')};
+const kd=o=>o.kind?`<span class="kind ${o.kind==='코인'?'k-coin':'k-stock'}">${o.kind}</span>`:'';
 function render(s){
   const st=$('#status');st.className='chip '+(s.bot==='active'||s.bot==='running'?'status-run':s.bot==='unknown'?'status-unk':'status-stop');
   st.innerHTML=`<span class="dot"></span><b>${s.bot==='active'||s.bot==='running'?'봇 가동 중':s.bot==='unknown'?'상태 불명':'봇 중지됨'}</b>`;
@@ -517,11 +556,11 @@ function render(s){
     tile('보유 포지션',`${s.positions.length}${maxPos?` <span style="font-size:13px;color:var(--ink2)">/ ${maxPos}</span>`:''}`,maxPos?'':'개수 제한 없음')+
     tile('오늘 승률',wr,s.today_n?`${s.today_wins}승 ${s.today_n-s.today_wins}패`:'거래 없음')+
     tile('오늘 수수료',s.today_fee!=null?'-'+fmt(s.today_fee,3).replace(/^[+-]/,''):'-','7일 '+fmt(s.week_fee||0,2).replace(/^[+-]/,'')+' USDT','down');
-  $('#pos').innerHTML=s.positions.length?`<table><tr><th>전략</th><th>종목</th><th>방향</th><th class=r>수량</th><th class=r>진입가</th><th class=r>현재가</th><th class=r>미실현 ▼</th><th class=r>익절가</th><th class=r>손절가</th><th class=r>보유</th></tr>`+
-    s.positions.map(p=>`<tr><td><span class="sid">${p.sid||'?'}</span></td><td>${nm(p)}</td><td><span class="side">${p.side}</span></td><td class=r>${p.size}</td><td class=r>${px(p.entry)}</td><td class=r>${px(p.mark)}</td><td class="r ${cls(p.upl)}">${fmt(p.upl,3)} (${fmt(p.upl_pct)}%)</td><td class=r>${px(p.tp)}</td><td class=r>${px(p.sl)}</td><td class=r>${p.opened?dur(s.now-p.opened):'-'}</td></tr>`).join('')+'</table>'
+  $('#pos').innerHTML=s.positions.length?`<table><tr><th>전략</th><th>종목</th><th>종류</th><th>방향</th><th class=r>수량</th><th class=r>진입가</th><th class=r>현재가</th><th class=r>미실현 ▼</th><th class=r>익절가</th><th class=r>손절가</th><th class=r>보유</th></tr>`+
+    s.positions.map(p=>`<tr><td><span class="sid">${p.sid||'?'}</span></td><td>${nm(p)}</td><td>${kd(p)}</td><td><span class="side">${p.side}</span></td><td class=r>${p.size}</td><td class=r>${px(p.entry)}</td><td class=r>${px(p.mark)}</td><td class="r ${cls(p.upl)}">${fmt(p.upl,3)} (${fmt(p.upl_pct)}%)</td><td class=r>${px(p.tp)}</td><td class=r>${px(p.sl)}</td><td class=r>${p.opened?dur(s.now-p.opened):'-'}</td></tr>`).join('')+'</table>'
     :'<div class="empty">보유 포지션 없음 — 신호 대기 중</div>';
-  $('#closed').innerHTML=s.closed.length?`<table><tr><th>시각</th><th>전략</th><th>종목</th><th>방향</th><th class=r>진입</th><th class=r>청산</th><th class=r>손익</th><th class=r>손익률</th><th class=r>수수료</th></tr>`+
-    s.closed.map(x=>`<tr><td>${tm(x.t)}</td><td><span class="sid">${x.sid||'?'}</span></td><td>${nm(x)}</td><td><span class="side">${x.side}</span></td><td class=r>${px(x.entry)}</td><td class=r>${px(x.exit)}</td><td class="r ${cls(x.pnl)}">${x.pnl>0?'▲':x.pnl<0?'▼':''} ${fmt(x.pnl,3)}</td><td class="r ${cls(x.pnl)}">${x.pct!=null?fmt(x.pct,2)+'%':'-'}</td><td class="r muted">${x.fee!=null?x.fee.toFixed(3):'-'}</td></tr>`).join('')+'</table>'
+  $('#closed').innerHTML=s.closed.length?`<table><tr><th>시각</th><th>전략</th><th>종목</th><th>종류</th><th>방향</th><th class=r>진입</th><th class=r>청산</th><th class=r>손익</th><th class=r>손익률</th><th class=r>수수료</th></tr>`+
+    s.closed.map(x=>`<tr><td>${tm(x.t)}</td><td><span class="sid">${x.sid||'?'}</span></td><td>${nm(x)}</td><td>${kd(x)}</td><td><span class="side">${x.side}</span></td><td class=r>${px(x.entry)}</td><td class=r>${px(x.exit)}</td><td class="r ${cls(x.pnl)}">${x.pnl>0?'▲':x.pnl<0?'▼':''} ${fmt(x.pnl,3)}</td><td class="r ${cls(x.pnl)}">${x.pct!=null?fmt(x.pct,2)+'%':'-'}</td><td class="r muted">${x.fee!=null?x.fee.toFixed(3):'-'}</td></tr>`).join('')+'</table>'
     :'<div class="empty">아직 청산된 거래 없음</div>';
   $('#log').innerHTML=s.log.map(l=>{const e=l.replace(/[<>&]/g,ch=>({'<':'&lt;','>':'&gt;','&':'&amp;'}[ch]));return /ERROR|Traceback/.test(l)?`<span class="e">${e}</span>`:/진입|청산|TP\/SL/.test(l)?`<span class="t">${e}</span>`:e}).join('\n')||'로그 없음';
   const names={A:'5분 추세',B:'1분 역추세',C:'24시간 역추세',D:'30초 추세',E:'주식 24h 급등 (1회)',F:'24시간 급등',G:'24시간 상승',H:'24시간 2~10% 상승',I:'24시간 7~15% 하락',J:'시총 1조↑ 3% 하락',K:'24시간 하락 숏',L:'30초 급락 롱',N:'30초 급등 숏',O:'1분 급등 숏',P:'1분 급락 롱',Q:'24시간 양전 롱',R:'24시간 음전 숏',S:'24h -0.5% 숏 (1회)',T:'24h +0.5% 롱 (1회)',U:'코인 24h -0.5% 숏 (1회)',V:'10분 양전 롱',W:'10분 음전 숏',X:'시총 상위 50 주식 롱',M:'5분 급변 되돌림 (Claude)'};
