@@ -6,3 +6,5 @@ state.json.tmp
 .venv/
 momentum_state.json
 momentum_state.json.tmp
+momentum_hist.json
+momentum_hist.json.tmp

@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import re
+import signal
 import time
 import urllib.request
 from collections import deque
@@ -84,6 +85,7 @@ CFG["tp_gross"] = CFG["tp_net"] + CFG["taker_fee"] + CFG["maker_fee"]   # 진입
 CFG["tp_overshoot"] = 0.002   # 지정가 익절이 걸려 있는데 가격이 익절가를 이만큼 더 지나쳐도 안 팔렸으면 시장가 정리
 CFG["max_pos"] = int(CFG["total_usdt"] // CFG["order_usdt"]) if CFG["total_usdt"] > 0 else 0   # 0 = 보유 개수 제한 없음
 STATE_FILE = "momentum_state.json"
+HIST_FILE = "momentum_hist.json"   # 단기 가격 기록. 재시작해도 30초~10분 전략이 바로 신호를 낼 수 있게 보존
 
 
 # 거래소 symbolType 중 '주식·상품'으로 취급할 종류. forex(환율) 는 기본 제외
@@ -181,6 +183,7 @@ class Bot:
         self.inst = {}              # symbol -> {qty_step, min_qty, tick, min_notional}
         self.tradfi = set()         # 거래소 symbolType 으로 분류한 주식·ETF·상품 선물
         self.underlying = {}        # 주식 선물 심볼 -> 기초자산 티커 (거래소 underlyingTicker)
+        self.hist_saved = 0.0
         self.opened_at = {}         # symbol -> 봇이 진입한 시각. 거래소 createdTime 은 그 종목을 처음 거래한 시각이라 재진입 때 틀림
         self.hist = {}              # symbol -> deque[(ts, price)]
         self.pct24 = {}             # symbol -> 거래소 24시간 변동률
@@ -219,6 +222,37 @@ class Bot:
             self.once_done = set(st.get("once_done", []))
             self.halted_until = st.get("halted_until", 0)
             log.info("상태 복원: 포지션 소유 %d개, 가상포지션 %d개", len(self.owner), len(self.sim))
+        self.load_hist()
+
+    def load_hist(self):
+        """재시작 직전까지의 단기 가격 기록 복원 (MAX_WINDOW 보다 오래된 점은 버림)."""
+        if not os.path.exists(HIST_FILE):
+            return
+        try:
+            with open(HIST_FILE, encoding="utf-8") as f:
+                raw = json.load(f)
+            cut, n, oldest = time.time() - MAX_WINDOW - 60, 0, time.time()
+            for s, pts in raw.items():
+                d = deque((float(t), float(p)) for t, p in pts if float(t) >= cut)
+                if d:
+                    self.hist[s] = d
+                    n += len(d)
+                    oldest = min(oldest, d[0][0])
+            if n:
+                log.info("가격 기록 복원: %d종목 %d점, 가장 오래된 점 %.0f초 전 (단기 전략이 재시작 후 바로 신호 가능)",
+                         len(self.hist), n, time.time() - oldest)
+        except Exception as e:
+            log.warning("가격 기록 복원 실패 (무시): %s", e)
+
+    def save_hist(self):
+        try:
+            tmp = HIST_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({s: [[round(t, 1), p] for t, p in d] for s, d in self.hist.items() if d}, f)
+            os.replace(tmp, HIST_FILE)
+            self.hist_saved = time.time()
+        except Exception as e:
+            log.warning("가격 기록 저장 실패 (무시): %s", e)
 
     def save_state(self):
         tmp = STATE_FILE + ".tmp"
@@ -928,12 +962,21 @@ class Bot:
         if not CFG["entries"]:
             log.warning("NEW_ENTRIES=false: 신규 진입 중단. 보유 포지션의 익절·손절만 관리합니다")
         self.save_state()   # 전략 정보를 대시보드가 바로 읽을 수 있게 시작 즉시 기록
+
+        def on_term(signum, frame):   # 재시작(systemd SIGTERM) 때 가격 기록을 남기고 종료
+            log.info("종료 신호 %d - 가격 기록 저장 후 종료", signum)
+            self.save_hist()
+            raise SystemExit(0)
+        signal.signal(signal.SIGTERM, on_term)
+        signal.signal(signal.SIGINT, on_term)
         while True:
             t0 = time.time()
             try:
                 self.step()
             except Exception:
                 log.exception("오류 - 계속 진행")
+            if time.time() - self.hist_saved >= 60:   # 강제 종료에 대비해 1분마다도 저장
+                self.save_hist()
             time.sleep(max(1, CFG["poll_sec"] - (time.time() - t0)))
 
 
