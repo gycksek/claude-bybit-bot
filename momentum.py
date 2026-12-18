@@ -28,8 +28,9 @@ from pybit.unified_trading import HTTP
 
 load_dotenv()
 # 전략 설정은 저장소의 params.env 가 .env 보다 우선 (실행 폴더 → 저장소 클론 순서로 찾음)
-for _p in (os.path.join(os.path.dirname(os.path.abspath(__file__)), "params.env"), "/opt/bybit-bot-src/params.env"):
-    if os.getenv("PARAMS_FILE", "") == "none":   # 테스트용: params.env 무시
+_pf = os.getenv("PARAMS_FILE", "")   # 테스트용: none = params.env 무시, 경로 = 그 파일 사용
+for _p in ([_pf] if _pf and _pf != "none" else []) + [os.path.join(os.path.dirname(os.path.abspath(__file__)), "params.env"), "/opt/bybit-bot-src/params.env"]:
+    if _pf == "none":
         break
     if os.path.exists(_p):
         load_dotenv(_p, override=True)
@@ -117,6 +118,7 @@ ALL_STRATS = [
     _strat("I", "24시간 7~15% 하락", 86400, 0.07, "revert", rearm=True, short=False, move_max=0.15),   # 24h -7%~-15% → 롱
     _strat("J", "시총 1조↑ 3% 하락", 86400, 0.03, "revert", rearm=True, short=False,                  # 시총 1조원 이상, 24h -3% → 롱
            min_mcap=1e12 / envf("USDKRW", 1430)),
+    _strat("K", "24시간 하락 숏", 86400, 0.03, "trend", rearm=True, long=False),             # 전 종목 24h -3% → 숏
 ]
 STRATS = [st for st in ALL_STRATS if st["enabled"]]
 STRAT_BY_ID = {st["id"]: st for st in ALL_STRATS}   # 꺼진 전략의 기존 포지션도 그 전략의 익절·손절로 관리
@@ -131,7 +133,7 @@ session = HTTP(testnet=CFG["testnet"], api_key=os.getenv("BYBIT_API_KEY"),
 def q(x, step):
     """step 단위로 내림 (Decimal 문자열 반환)."""
     step = Decimal(str(step))
-    return str((Decimal(str(x)) / step).to_integral_value(ROUND_DOWN) * step)
+    return str((Decimal(str(round(float(x), 10))) / step).to_integral_value(ROUND_DOWN) * step)   # 114.99999999 같은 부동소수 찌꺼기 제거
 
 
 class Bot:
