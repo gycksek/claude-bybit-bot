@@ -184,9 +184,8 @@ def fetch_live():
     return bal, positions, closed, errors
 
 
-def stats_since_ms():
-    """params.env 의 STATS_SINCE (예: 2026-12-18T11:05Z) 이후 청산만 집계. 없으면 0."""
-    v = os.getenv("STATS_SINCE", "").strip()
+def _iso_ms(v):
+    v = (v or "").strip()
     if not v:
         return 0
     try:
@@ -196,6 +195,20 @@ def stats_since_ms():
         return int(dt.timestamp() * 1000)
     except ValueError:
         return 0
+
+
+def stats_since_ms():
+    """params.env 의 STATS_SINCE (예: 2026-12-18T11:05Z) 이후 청산만 집계. 없으면 0."""
+    return _iso_ms(os.getenv("STATS_SINCE", ""))
+
+
+def strat_since_ms():
+    """전략별 집계 시작: STRAT_<ID>_STATS_SINCE. {sid: ms}"""
+    out = {}
+    for k, v in os.environ.items():
+        if k.startswith("STRAT_") and k.endswith("_STATS_SINCE") and _iso_ms(v):
+            out[k[len("STRAT_"):-len("_STATS_SINCE")]] = _iso_ms(v)
+    return out
 
 
 def fetch_demo():
@@ -382,6 +395,9 @@ def state():
                             dict(id="D", name="30초 추세", window=30, move=0.5, mode="trend", max_pos=3)]
         else:
             tag_closed(closed, bs["tags"])
+            ss = strat_since_ms()   # 바뀐 전략만 승률 초기화: 그 전략의 이전 청산은 집계에서 제외
+            if ss:
+                closed = [c for c in closed if c["t"] >= ss.get(c.get("sid", "?"), 0)]
             for p in positions:
                 p["sid"] = bs["owner"].get(p["symbol"], "?")
         today = [c for c in closed if c["t"] >= day0]
@@ -395,7 +411,7 @@ def state():
                 d["today"] += c["pnl"]; d["today_n"] += 1
         data = dict(
             themes=th, stock_perps=sp, strats=bs["strats"], by_strat=by, halted_until=bs.get("halted_until", 0), held_by={k: sum(1 for p in positions if p.get("sid") == k) for k in set(by) | {t["id"] for t in bs["strats"]}},
-            now=int(time.time() * 1000), page_rev=PAGE_REV, bot="running" if DEMO else bot_status(), settings=settings(), errors=errors,
+            now=int(time.time() * 1000), page_rev=PAGE_REV, bot="running" if DEMO else bot_status(), settings=settings(), strat_since={k: v for k, v in strat_since_ms().items()}, errors=errors,
             balance=bal, positions=positions, closed=closed[-30:][::-1],
             today_pnl=sum(c["pnl"] for c in today), week_pnl=sum(c["pnl"] for c in closed),
             today_fee=sum(c.get("fee", 0) for c in today), week_fee=sum(c.get("fee", 0) for c in closed),
@@ -483,7 +499,8 @@ const nm=o=>{const t=o.symbol.replace(/USDT$/,'');return `<b>${o.name||t}</b>`+(
 function render(s){
   const st=$('#status');st.className='chip '+(s.bot==='active'||s.bot==='running'?'status-run':s.bot==='unknown'?'status-unk':'status-stop');
   st.innerHTML=`<span class="dot"></span><b>${s.bot==='active'||s.bot==='running'?'봇 가동 중':s.bot==='unknown'?'상태 불명':'봇 중지됨'}</b>`;
-  const c=s.settings;$('#cfg').innerHTML=`전략 <b>${(s.strats||[]).length||1}개</b> · 종목당 <b>${c.ORDER_USDT}</b> USDT · 전략별 한도 <b>${+c.TOTAL_USDT>0?c.TOTAL_USDT+' USDT':'없음'}</b> · 익절 <b>${c.TP_NET_PCT}%</b> · 손절 <b>${c.SL_PCT}%</b>${c.DRY_RUN==='true'?' · <b>모의</b>':''}${String(c.NEW_ENTRIES||'true').toLowerCase()==='false'?' · <b style="color:var(--red,#c0392b)">신규 진입 중단 (보유분만 관리)</b>':''}${+c.MAX_SIDE_EXPOSURE_PCT>0?` · 방향별 노출 <b>${c.MAX_SIDE_EXPOSURE_PCT}%</b>`:''}${+c.PORTFOLIO_STOP_PCT>0?` · 포트폴리오 손절 <b>-${c.PORTFOLIO_STOP_PCT}%</b>`:''}${+c.MIN_TURNOVER_USDT>0?` · 거래대금 <b>${Math.round(+c.MIN_TURNOVER_USDT/1e6)}M+</b>`:''}${s.halted_until*1000>s.now?' · <b style="color:var(--red,#c0392b)">포트폴리오 손절 발동 · UTC 자정까지 진입 중단</b>':''}${c.STATS_SINCE?` · 집계 시작 <b>${new Date(c.STATS_SINCE.replace('Z','+00:00')).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})}</b>`:''}`;
+  const c=s.settings;$('#cfg').innerHTML=`전략 <b>${(s.strats||[]).length||1}개</b> · 종목당 <b>${c.ORDER_USDT}</b> USDT · 전략별 한도 <b>${+c.TOTAL_USDT>0?c.TOTAL_USDT+' USDT':'없음'}</b> · 익절 <b>${c.TP_NET_PCT}%</b> · 손절 <b>${c.SL_PCT}%</b>${c.DRY_RUN==='true'?' · <b>모의</b>':''}${String(c.NEW_ENTRIES||'true').toLowerCase()==='false'?' · <b style="color:var(--red,#c0392b)">신규 진입 중단 (보유분만 관리)</b>':''}${+c.MAX_SIDE_EXPOSURE_PCT>0?` · 방향별 노출 <b>${c.MAX_SIDE_EXPOSURE_PCT}%</b>`:''}${+c.PORTFOLIO_STOP_PCT>0?` · 포트폴리오 손절 <b>-${c.PORTFOLIO_STOP_PCT}%</b>`:''}${+c.MIN_TURNOVER_USDT>0?` · 거래대금 <b>${Math.round(+c.MIN_TURNOVER_USDT/1e6)}M+</b>`:''}${s.halted_until*1000>s.now?' · <b style="color:var(--red,#c0392b)">포트폴리오 손절 발동 · UTC 자정까지 진입 중단</b>':''}${c.STATS_SINCE?` · 집계 시작 <b>${fmtT(new Date(c.STATS_SINCE.replace('Z','+00:00')))}</b>`:''}${Object.keys(s.strat_since||{}).length?' · 집계 초기화: '+Object.entries(s.strat_since).map(([k,v])=>`<b>${k}</b> ${fmtT(new Date(v))}`).join(', '):''}`;
+  function fmtT(d){return d.toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})}
   $('#upd').textContent='갱신 '+new Date(s.now).toLocaleTimeString('ko-KR',{hour12:false})+' · 버전 '+(s.version||'-');
   $('#errors').innerHTML=s.errors.map(e=>`<div class="err">⚠ ${e}</div>`).join('');
   const b=s.balance,maxPos=(s.strats&&s.strats.length)?(s.strats.every(t=>t.max_pos)?s.strats.reduce((a,t)=>a+t.max_pos,0):0):(+c.TOTAL_USDT>0?Math.floor(+c.TOTAL_USDT/ +c.ORDER_USDT):0);
