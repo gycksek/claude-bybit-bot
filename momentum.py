@@ -89,7 +89,7 @@ def _strat(sid, name, window, move, mode, rearm=False, long=True, short=True, tp
            order=None, total=None, only_always=False, once=False, move_max=None, min_mcap=None, min_turnover=None,
            coins_only=False):
     """전략 설정. params.env 의 STRAT_<ID>_ENABLED / _LONG / _SHORT / _ORDER_USDT / _TOTAL_USDT / _MOVE_PCT / _MOVE_MAX_PCT
-    / _WINDOW_SEC / _TP_NET_PCT / _SL_PCT / _MIN_MCAP_USD(또는 _MIN_MCAP_KRW) 로 개별 조정 가능.
+    / _WINDOW_SEC / _TP_NET_PCT / _SL_PCT / _MIN_MCAP_USD(또는 _MIN_MCAP_KRW) / _ONLY_ALWAYS / _COINS_ONLY 로 개별 조정 가능.
     only_always = 주식·상품(ALWAYS_SYMBOLS)만 대상. coins_only = 코인만(주식·상품 제외). move_max = 변동률 상한(구간 전략). min_mcap = 시총 하한 USD(주식·상품은 면제)."""
     g = lambda k, d: os.getenv(f"STRAT_{sid}_{k}", d)
     b = lambda k, d: str(g(k, d)).strip().lower() in ("1", "true", "yes")
@@ -104,7 +104,7 @@ def _strat(sid, name, window, move, mode, rearm=False, long=True, short=True, tp
                 short=b("SHORT", short) and CFG["allow_short"],
                 window=int(float(g("WINDOW_SEC", window))), move=float(g("MOVE_PCT", move * 100)) / 100,
                 mode=mode, rearm=rearm, order=order, total=total, max_pos=int(total // order) if total > 0 else 0,   # 0 = 제한 없음
-                tp_net=tp_net, tp_gross=tp_net + CFG["taker_fee"] + CFG["maker_fee"], sl=sl, only_always=only_always,
+                tp_net=tp_net, tp_gross=tp_net + CFG["taker_fee"] + CFG["maker_fee"], sl=sl, only_always=b("ONLY_ALWAYS", only_always),
                 once=b("ONCE", once), move_max=move_max, min_mcap=min_mcap, min_turnover=min_turnover,
                 coins_only=b("COINS_ONLY", coins_only),
                 once_key=sid + (f":{g('RUN', '')}" if g("RUN", "") else ""))   # STRAT_<ID>_RUN=2 처럼 바꾸면 1회성 매수를 다시 한 번 실행   # once: 시작 후 한 번만 진입하고 끝 (1회성 매수)
