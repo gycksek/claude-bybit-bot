@@ -155,8 +155,8 @@ ALL_STRATS = [
     #    익절·손절로 빠지면 바로(손절 뒤엔 LOSS_COOLDOWN_MIN 뒤) 다시 삼. STRAT_X_ONCE=true 면 1회성
     _strat("X", "시총 상위 50 주식 롱", 86400, 0.0, "any", short=False, tp_net=0.005, sl=0.01,
            only_always=True, tickers=TOP50_STOCKS),
-    _strat("V", "10분 양전 롱", 600, 0.0, "trend", short=False, tp_net=0.005, sl=0.01),   # 전 종목 10분 전보다 오르면(양전) 롱, 익절 0.5% 손절 1%
-    _strat("W", "10분 음전 숏", 600, 0.0, "trend", long=False, tp_net=0.005, sl=0.01),    # 전 종목 10분 전보다 내리면(음전) 숏
+    _strat("V", "10분 이내 양전 롱", 600, 0.0, "trend", short=False, tp_net=0.005, sl=0.01),   # 전 종목 10분 전보다 오르면(양전) 롱, 익절 0.5% 손절 1%
+    _strat("W", "10분 이내 음전 숏", 600, 0.0, "trend", long=False, tp_net=0.005, sl=0.01),    # 전 종목 10분 전보다 내리면(음전) 숏
     _strat("L", "30초 급락 롱", 30, 0.005, "revert", short=False, tp_net=0.002, sl=0.005),    # 30초 -0.5% → 롱(되돌림). P 보다 뒤
     # M: Claude 전략. 거래대금 5천만 USDT 이상인 유동성 큰 코인이 5분 안에 ±1.5% 급변하면 반대로(급락→롱, 급등→숏).
     #    큰 코인의 5분 급변은 되돌림이 가장 흔한 패턴. 익절 0.5%, 손절 3%, 종목당 20 USDT, 최대 20개(총 400)
