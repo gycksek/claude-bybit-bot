@@ -131,7 +131,7 @@ TOP50_STOCKS = ["NVDA", "MSFT", "AAPL", "AMZN", "GOOGL", "META", "AVGO", "TSLA",
 ALL_STRATS = [
     _strat("A", "5분 추세", CFG["window_sec"], CFG["move_pct"], "trend"),
     _strat("B", "1분 역추세", 60, 0.015, "revert"),
-    _strat("C", "24시간 역추세", 86400, 0.10, "revert", rearm=True, short=False),   # 10% 하락 → 롱만
+    _strat("C", "24시간 -10% 롱", 86400, 0.10, "revert", rearm=True, short=False),   # 24h -10% 이하 → 롱 (신호가 꺼졌다 켜져야 재진입)
     _strat("D", "30초 추세", 30, 0.005, "trend", short=False),                       # 0.5% 상승 → 롱만
     _strat("E", "주식 24h 급등 (1회)", 86400, 0.03, "trend", rearm=True, short=False,   # 주식·상품 선물 24h +3% → 롱, 1회성
            tp_net=0.02, sl=0.03, order=20, total=600, only_always=True, once=True),
