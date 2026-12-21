@@ -163,8 +163,8 @@ ALL_STRATS = [
     _strat("AA", "지정 주식 10배 롱 (1회)", 86400, 0.0, "any", short=False, tp_net=0.03, sl=0.03, once=True, only_always=True,
            order=4000, total=0, leverage=10, max_spread=0.01,   # 주말·장외 시간엔 주식 선물 호가가 넓어 스프레드 허용을 1% 로
            tickers=["PANW", "CRWD", "ZS", "RKLB", "OKTA", "CRWV", "NBIS", "TEM", "ASTS", "TWST"]),
-    # AB: 나스닥 8종목(24h -1~-1.5% 구간에서 고른 것)을 종목당 2,000 USDT 어치(증거금 400 × 5배) 롱, 익절 2% 손절 2%, 1회성
-    _strat("AB", "나스닥 8종목 5배 롱 (1회)", 86400, 0.0, "any", short=False, tp_net=0.02, sl=0.02, once=True, only_always=True,
+    # AB: 나스닥 8종목(24h -1~-1.5% 구간에서 고른 것)을 종목당 2,000 USDT 어치(증거금 400 × 5배) 숏, 익절 2% 손절 2%, 1회성
+    _strat("AB", "나스닥 8종목 5배 숏 (1회)", 86400, 0.0, "any", long=False, tp_net=0.02, sl=0.02, once=True, only_always=True,
            order=2000, total=0, leverage=5, max_spread=0.01,
            tickers=["COST", "BKNG", "TXN", "MU", "VRTX", "ADI", "MRVL", "STX"]),
     _strat("V", "10분 이내 양전 롱", 600, 0.0, "trend", short=False, tp_net=0.005, sl=0.01),   # 전 종목 10분 전보다 오르면(양전) 롱, 익절 0.5% 손절 1%
@@ -894,6 +894,18 @@ class Bot:
                 break
             held = sum(1 for s, sid in self.owner.items() if sid == st["id"] and s in positions)
             slots = st["max_pos"] - held if st["max_pos"] else 10 ** 6   # max_pos 0 = 제한 없음
+            if st["once"] and st["mode"] == "any" and st["once_key"] not in self.once_done:
+                # 1회성 '무조건 진입' 전략을 반대 방향으로 다시 실행할 때: 이 전략이 잡아 둔 반대 포지션을 먼저 정리하고 그 종목을 다시 진입
+                want = "Buy" if st["long"] else "Sell"
+                for s, pos in list(positions.items()):
+                    if self.owner.get(s) == st["id"] and pos["side"] != want and s in prices and s in self.inst:
+                        try:
+                            self.close(s, pos, prices[s], f"방향 전환 ({st['id']} {'롱' if want == 'Buy' else '숏'}으로 재실행)")
+                            self.cooldown.pop(s, None)
+                            taken.discard(s)
+                            positions.pop(s, None)
+                        except Exception as e:
+                            log.warning("%s 방향 전환 청산 실패: %s", s, str(e)[:120])
             top = None
             if st["top_mcap"]:
                 if not self.mcap:
