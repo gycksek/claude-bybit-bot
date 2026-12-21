@@ -163,6 +163,10 @@ ALL_STRATS = [
     _strat("AA", "지정 주식 10배 롱 (1회)", 86400, 0.0, "any", short=False, tp_net=0.03, sl=0.03, once=True, only_always=True,
            order=4000, total=0, leverage=10, max_spread=0.01,   # 주말·장외 시간엔 주식 선물 호가가 넓어 스프레드 허용을 1% 로
            tickers=["PANW", "CRWD", "ZS", "RKLB", "OKTA", "CRWV", "NBIS", "TEM", "ASTS", "TWST"]),
+    # AB: 나스닥 8종목(24h -1~-1.5% 구간에서 고른 것)을 종목당 2,000 USDT 어치(증거금 400 × 5배) 롱, 익절 2% 손절 2%, 1회성
+    _strat("AB", "나스닥 8종목 5배 롱 (1회)", 86400, 0.0, "any", short=False, tp_net=0.02, sl=0.02, once=True, only_always=True,
+           order=2000, total=0, leverage=5, max_spread=0.01,
+           tickers=["COST", "BKNG", "TXN", "MU", "VRTX", "ADI", "MRVL", "STX"]),
     _strat("V", "10분 이내 양전 롱", 600, 0.0, "trend", short=False, tp_net=0.005, sl=0.01),   # 전 종목 10분 전보다 오르면(양전) 롱, 익절 0.5% 손절 1%
     _strat("W", "10분 이내 음전 숏", 600, 0.0, "trend", long=False, tp_net=0.005, sl=0.01),    # 전 종목 10분 전보다 내리면(음전) 숏
     _strat("L", "30초 급락 롱", 30, 0.005, "revert", short=False, tp_net=0.002, sl=0.005),    # 30초 -0.5% → 롱(되돌림). P 보다 뒤
