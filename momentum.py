@@ -96,7 +96,7 @@ EXCLUDE_TYPES = {x.strip().lower() for x in os.getenv("EXCLUDE_SYMBOL_TYPES", "i
 
 def _strat(sid, name, window, move, mode, rearm=False, long=True, short=True, tp_net=None, sl=None,
            order=None, total=None, only_always=False, once=False, move_max=None, min_mcap=None, min_turnover=None,
-           coins_only=False, top_mcap=0, tickers=None):
+           coins_only=False, top_mcap=0, tickers=None, leverage=1, max_spread=None):
     """전략 설정. params.env 의 STRAT_<ID>_ENABLED / _LONG / _SHORT / _ORDER_USDT / _TOTAL_USDT / _MOVE_PCT / _MOVE_MAX_PCT
     / _WINDOW_SEC / _TP_NET_PCT / _SL_PCT / _MIN_MCAP_USD(또는 _MIN_MCAP_KRW) / _ONLY_ALWAYS / _COINS_ONLY 로 개별 조정 가능.
     only_always = 주식·상품(ALWAYS_SYMBOLS)만 대상. coins_only = 코인만(주식·상품 제외). top_mcap = 시총 상위 N개 코인만. tickers = 기초자산 티커 목록(주식, 거래소 underlyingTicker 기준).
@@ -118,6 +118,8 @@ def _strat(sid, name, window, move, mode, rearm=False, long=True, short=True, tp
                 once=b("ONCE", once), move_max=move_max, min_mcap=min_mcap, min_turnover=min_turnover,
                 coins_only=b("COINS_ONLY", coins_only), top_mcap=int(float(g("TOP_MCAP", top_mcap))),   # 시총 상위 N개 코인만 (0 = 조건 없음)
                 tickers={x.strip().upper() for x in str(g("TICKERS", ",".join(tickers or []))).split(",") if x.strip()},   # 기초자산 티커 목록으로 대상 지정 (주식)
+                leverage=int(float(g("LEVERAGE", leverage))),   # 레버리지 배수. order 는 포지션 금액(명목가)이고 증거금은 order/leverage
+                max_spread=float(g("MAX_SPREAD_PCT", (max_spread if max_spread is not None else CFG["max_spread"]) * 100)) / 100,   # 전략별 허용 스프레드
                 once_key=sid + (f":{g('RUN', '')}" if g("RUN", "") else ""))   # STRAT_<ID>_RUN=2 처럼 바꾸면 1회성 매수를 다시 한 번 실행   # once: 시작 후 한 번만 진입하고 끝 (1회성 매수)
 
 
@@ -157,6 +159,10 @@ ALL_STRATS = [
            only_always=True, tickers=TOP50_STOCKS),
     _strat("Y", "24시간 이내 -15% 롱", 86400, 0.15, "revert", rearm=True, short=False, tp_net=0.03, sl=0.03),   # 24h -15% 이하 → 롱, 익절 3% 손절 3%
     _strat("Z", "24시간 이내 +15% 숏", 86400, 0.15, "revert", rearm=True, long=False, tp_net=0.03, sl=0.03),    # 24h +15% 이상 → 숏, 익절 3% 손절 3%
+    # AA: 지정 주식 10종목을 종목당 4,000 USDT 어치(증거금 400 × 10배) 롱, 익절 3% 손절 3%, 1회성
+    _strat("AA", "지정 주식 10배 롱 (1회)", 86400, 0.0, "any", short=False, tp_net=0.03, sl=0.03, once=True, only_always=True,
+           order=4000, total=0, leverage=10, max_spread=0.01,   # 주말·장외 시간엔 주식 선물 호가가 넓어 스프레드 허용을 1% 로
+           tickers=["PANW", "CRWD", "ZS", "RKLB", "OKTA", "CRWV", "NBIS", "TEM", "ASTS", "TWST"]),
     _strat("V", "10분 이내 양전 롱", 600, 0.0, "trend", short=False, tp_net=0.005, sl=0.01),   # 전 종목 10분 전보다 오르면(양전) 롱, 익절 0.5% 손절 1%
     _strat("W", "10분 이내 음전 숏", 600, 0.0, "trend", long=False, tp_net=0.005, sl=0.01),    # 전 종목 10분 전보다 내리면(음전) 숏
     _strat("L", "30초 급락 롱", 30, 0.005, "revert", short=False, tp_net=0.002, sl=0.005),    # 30초 -0.5% → 롱(되돌림). P 보다 뒤
@@ -489,6 +495,8 @@ class Bot:
             extra.append(f"시총 {Bot.mcap_text(st['min_mcap'])} 이상")
         if st.get("min_turnover"):
             extra.append(f"거래대금 {st['min_turnover'] / 1e6:g}M+")
+        if st.get("leverage", 1) > 1:
+            extra.append(f"{st['leverage']}배")
         if st.get("once"):
             extra.append("1회성")
         if abs(st["tp_net"] - CFG["tp_net"]) > 1e-9 or abs(st["sl"] - CFG["sl"]) > 1e-9:
@@ -665,8 +673,9 @@ class Bot:
             self.save_state()
             return
         try:
-            session.set_leverage(category=CAT, symbol=s, buyLeverage="1", sellLeverage="1")
-        except Exception as e:  # 이미 1배면 110043 "leverage not modified"
+            lev = str(st.get("leverage") or 1)
+            session.set_leverage(category=CAT, symbol=s, buyLeverage=lev, sellLeverage=lev)
+        except Exception as e:  # 이미 같은 배수면 110043 "leverage not modified"
             if "110043" not in str(e):
                 log.warning("%s 레버리지 설정 실패: %s", s, e)
         r = session.place_order(category=CAT, symbol=s, side=side, orderType="Market", qty=qty, positionIdx=0)
@@ -913,7 +922,9 @@ class Bot:
                 if st["min_turnover"] and s not in CFG["always"] and self.turnover.get(s, 0.0) < st["min_turnover"]:
                     continue   # 전략별 거래대금 하한 미달
                 side = self.signal(st, chg)
-                if side and self.spread.get(s, 0.0) > CFG["max_spread"]:
+                if side and self.spread.get(s, 0.0) > st["max_spread"]:
+                    if st["once"]:
+                        log.info("%s 스프레드 %.2f%% > %.2f%% - 건너뜀 (1회성 전략 %s)", s, self.spread.get(s, 0.0) * 100, st["max_spread"] * 100, st["id"])
                     continue   # 호가가 얇은 종목은 미끄러짐이 커서 건너뜀
                 if side and room[side] < st["order"]:
                     continue   # 그 방향 노출 한도 도달
